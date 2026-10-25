@@ -22,7 +22,12 @@
  * so a project `llamaSettings` key wholly replaces the global one.
  */
 
-/** pi-llama-cpp's default server (its `LLAMA_SERVER_URL` constant). */
+/** pi-llama-cpp's default server (its `LLAMA_SERVER_URL` constant).
+ *
+ * Mirrors upstream pi-llama-cpp 0.16.0 (`src/constants.ts`), which is still 8080 even though
+ * llama.cpp itself moved its default 8080 -> 9931 (v0.7.0, PR #30159). This box never uses the
+ * fallback: `~/.pi/agent/settings.json` names `http://127.0.0.1:9931` explicitly. Do not "fix"
+ * this number to 9931 without re-checking upstream, or the mirror stops matching. */
 export const DEFAULT_LLAMA_SERVER_URL = "http://127.0.0.1:8080";
 
 /** pi-llama-cpp's providerId prefix (its `PROVIDER_PREFIX` constant). */
