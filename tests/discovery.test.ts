@@ -35,16 +35,29 @@ describe("splitLlamaServerUrls", () => {
 	it("keeps non-trailing path segments", () => {
 		expect(splitLlamaServerUrls("http://a:8080/v1")).toEqual(["http://a:8080/v1"]);
 	});
+
+	it("drops entries without an http(s) scheme, as pi-llama-cpp's ServerUrl.isValid does", () => {
+		expect(splitLlamaServerUrls("localhost:9931;https://a:8080;ftp://b:1234;a:8080")).toEqual([
+			"https://a:8080",
+		]);
+	});
+
+	it("accepts https and a scheme in any case", () => {
+		expect(splitLlamaServerUrls("HTTP://a:8080;https://b:9931")).toEqual([
+			"HTTP://a:8080",
+			"https://b:9931",
+		]);
+	});
 });
 
 const EMPTY: DiscoverySources = { project: null, global: null, env: {} };
 
 describe("resolveLlamaServers", () => {
-	it("defaults to the standard local server with the prefixed providerId", () => {
+	it("defaults to pi-llama-cpp's current local server with the prefixed providerId", () => {
 		expect(resolveLlamaServers(EMPTY)).toEqual([
-			{ url: "http://127.0.0.1:8080", providerId: "llama-server=http://127.0.0.1:8080" },
+			{ url: "http://127.0.0.1:9931", providerId: "llama-server=http://127.0.0.1:9931" },
 		]);
-		expect(DEFAULT_LLAMA_SERVER_URL).toBe("http://127.0.0.1:8080");
+		expect(DEFAULT_LLAMA_SERVER_URL).toBe("http://127.0.0.1:9931");
 	});
 
 	it("uses llamaSettings.servers (new layout) with prefixed ids when no env is set", () => {
@@ -156,7 +169,18 @@ describe("resolveLlamaServers", () => {
 			global: { llamaSettings: { servers: [] }, llamaServerUrl: "" },
 		};
 		expect(resolveLlamaServers(sources)).toEqual([
-			{ url: "http://127.0.0.1:8080", providerId: "llama-server=http://127.0.0.1:8080" },
+			{ url: "http://127.0.0.1:9931", providerId: "llama-server=http://127.0.0.1:9931" },
+		]);
+	});
+
+	it("falls through a source whose only entries lack a scheme", () => {
+		const sources: DiscoverySources = {
+			...EMPTY,
+			env: { LLAMA_SERVER_URL: "localhost:9931" },
+			global: { llamaSettings: { servers: [{ url: "http://settings:8080", id: "s" }] } },
+		};
+		expect(resolveLlamaServers(sources)).toEqual([
+			{ url: "http://settings:8080", providerId: "s" },
 		]);
 	});
 
@@ -170,7 +194,7 @@ describe("resolveLlamaServers", () => {
 			},
 		};
 		expect(resolveLlamaServers(sources)).toEqual([
-			{ url: "http://127.0.0.1:8080", providerId: "llama-server=http://127.0.0.1:8080" },
+			{ url: "http://127.0.0.1:9931", providerId: "llama-server=http://127.0.0.1:9931" },
 		]);
 	});
 

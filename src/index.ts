@@ -1,6 +1,6 @@
 /**
  * Extension entry: registers a teed `streamSimple` on the providers that
- * pi-llama-cpp `0.10.0` creates, and attaches the shared progress display to
+ * pi-llama-cpp creates, and attaches the shared progress display to
  * pi's working message line - the `\u243C Working...` spinner line - so the
  * progress extra works alongside pi-llama-cpp without modifying it.
  *
@@ -19,9 +19,10 @@
  * provider is never used.
  *
  * The servers and providerIds are reconstructed (not queried) the same way
- * pi-llama-cpp's `LlamaSettingsManager` does: `LLAMA_SERVER_URL` env →
+ * pi-llama-cpp's settings reader does: `LLAMA_SERVER_URL` env →
  * `llamaSettings.servers[].url` → legacy top-level `llamaServerUrl` →
- * `http://127.0.0.1:8080`, split on `;`, with `id` from a matching
+ * `http://127.0.0.1:9931`, split on `;`, filtered to `http(s)://` entries,
+ * with `id` from a matching
  * `llamaSettings.servers` entry overriding the `llama-server=<url>` id.
  * `ctx.getScopedModels()` is the user's *selection*, not the full registry,
  * so it is not a reliable discovery surface.
@@ -90,9 +91,10 @@ export function createProgressEntry(deps: ProgressEntryDeps = {}) {
 
 		// llama.cpp only emits `prompt_progress` when the request asks for
 		// it, so scope `return_progress: true` to the resolved providerIds.
-		// Other providers' payloads pass through unchanged. The handler's
-		// return value replaces the payload for downstream handlers and the
-		// request.
+		// Other providers' payloads pass through unchanged. Pi chains the
+		// handlers: each one receives the previous handler's returned
+		// payload, so this edit composes with pi-llama-cpp's own
+		// thinking-budget edits (verified against pi 1.5.0).
 		pi.on("before_provider_request", (event, ctx) => {
 			// `ctx.model` is the model the request is about to use; for
 			// llama.cpp models its provider is one of the resolved ids.

@@ -2,7 +2,7 @@
 
 Extras for the [pi-llama-cpp](https://github.com/gsanhueza/pi-llama-cpp) Pi extension.
 
-Requires `pi-llama-cpp >= 0.10.0` to be installed. This package installs alongside pi-llama-cpp and adds opt-in extras without forking it.
+Requires `pi-llama-cpp >= 0.17.0` to be installed (older versions work when a server URL is configured explicitly). This package installs alongside pi-llama-cpp and adds opt-in extras without forking it.
 
 ## Demo
 
@@ -25,12 +25,13 @@ No configuration needed. The display appears automatically on any request sent t
 pi install npm:pi-llama-cpp-extras
 ```
 
-No settings of its own. It reads the same server configuration pi-llama-cpp uses (`llamaSettings.servers` or the legacy `llamaServerUrl`).
+No settings of its own. It reads the same server configuration pi-llama-cpp uses (`llamaSettings.servers` or the legacy `llamaServerUrl`). With nothing configured it falls back to pi-llama-cpp's own default, `http://127.0.0.1:9931`.
 
 ## Requirements
 
-- pi `>= 0.84.0`
-- pi-llama-cpp `>= 0.10.0`
+- pi `>= 1.0.2`
+- pi-llama-cpp `>= 0.17.0`, declared as an optional peer dependency. Without it this package loads
+  and does nothing, because no model points at the providers it overlays.
 
 ## How it works
 
@@ -43,7 +44,7 @@ npm test
 npm run typecheck
 ```
 
-Tested on pi `0.84.x` and pi-llama-cpp `0.10.x`.
+Tested on pi `1.5.0` and pi-llama-cpp `0.21.0`.
 
 ## License
 

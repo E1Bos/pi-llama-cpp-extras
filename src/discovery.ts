@@ -1,17 +1,20 @@
 /**
  * Reconstructs the llama.cpp servers and their providerIds the same way
- * pi-llama-cpp `0.10.0`'s `LlamaSettingsManager` does, so the providerIds
- * this package overlays match the ones pi-llama-cpp creates byte-for-byte.
+ * pi-llama-cpp's `SettingsService`/`ServerManager` do (verified against
+ * `pi-llama-cpp@0.21.0`), so the providerIds this package overlays match the
+ * ones pi-llama-cpp creates byte-for-byte.
  *
  * This is the one piece of logic this package deliberately duplicates from
  * pi-llama-cpp: querying Pi's model registry would only see the user's
  * *selection*, not the full provider registry, so reconstruction is the
  * deterministic discovery surface.
  *
- * pi-llama-cpp `0.10.0` registers one provider per server under
+ * pi-llama-cpp registers one provider per server under
  * `server.id` when configured (e.g. `"local"`) and `llama-server=<url>`
  * otherwise, resolving server URLs in this order (first non-empty wins,
- * sources are not merged):
+ * sources are not merged). Every source is additionally filtered to
+ * `http(s)://` values (upstream `ServerUrl.isValid`), which is why the
+ * cascade can fall through a source that only holds malformed URLs:
  *
  * 1. `LLAMA_SERVER_URL` environment variable
  * 2. `llamaSettings.servers[].url`
@@ -24,11 +27,12 @@
 
 /** pi-llama-cpp's default server (its `LLAMA_SERVER_URL` constant).
  *
- * Mirrors upstream pi-llama-cpp 0.16.0 (`src/constants.ts`), which is still 8080 even though
- * llama.cpp itself moved its default 8080 -> 9931 (v0.7.0, PR #30159). This box never uses the
- * fallback: `~/.pi/agent/settings.json` names `http://127.0.0.1:9931` explicitly. Do not "fix"
- * this number to 9931 without re-checking upstream, or the mirror stops matching. */
-export const DEFAULT_LLAMA_SERVER_URL = "http://127.0.0.1:8080";
+ * Mirrors upstream pi-llama-cpp 0.17.0+ (`src/constants.ts`, still 9931 in 0.21.0), which
+ * adopted llama.cpp's own default move 8080 -> 9931 (llama.cpp v0.7.0, PR #30159). pi-llama-cpp
+ * 0.10.0-0.16.0 defaulted to `http://127.0.0.1:8080`, so on those older versions this fallback
+ * never matches and the URL must be configured explicitly. Re-check upstream before changing
+ * this number, or the mirror stops matching. */
+export const DEFAULT_LLAMA_SERVER_URL = "http://127.0.0.1:9931";
 
 /** pi-llama-cpp's providerId prefix (its `PROVIDER_PREFIX` constant). */
 export const PROVIDER_PREFIX = "llama-server";
@@ -62,22 +66,27 @@ interface LlamaServerConfig {
 
 /**
  * Splits a raw URL string into processed URLs, mirroring pi-llama-cpp's
- * `parseUrls()`: trims each entry, drops empty ones, and strips trailing
- * slashes. The trailing-slash stripping is load-bearing: pi-llama-cpp builds
- * its providerIds (and its `id` lookups) from the processed URLs, so this
- * package must process identically for the providerIds to line up.
+ * `parseUrls()`: trims each entry, strips trailing slashes, then drops the
+ * ones that are empty or carry no `http(s)` scheme (upstream rejects those
+ * with a warning). The trailing-slash stripping is load-bearing: pi-llama-cpp
+ * builds its providerIds (and its `id` lookups) from the processed URLs, so
+ * this package must process identically for the providerIds to line up.
  */
 export function splitLlamaServerUrls(raw: string): string[] {
 	return raw
 		.split(";")
-		.map((url) => url.trim())
-		.filter((url) => url.length > 0)
-		.map((url) => url.replace(/\/+$/, ""));
+		.map((url) => url.trim().replace(/\/+$/, ""))
+		.filter((url) => url.length > 0 && isServerUrl(url));
+}
+
+/** pi-llama-cpp's `ServerUrl.isValid`: llama-server endpoints are http(s) only. */
+function isServerUrl(url: string): boolean {
+	return /^https?:\/\//i.test(url);
 }
 
 /**
  * Resolves the llama.cpp servers and their providerIds from the sources,
- * mirroring pi-llama-cpp `0.10.0`'s `resolveServers()`.
+ * mirroring pi-llama-cpp's `resolveUrls()`.
  */
 export function resolveLlamaServers(sources: DiscoverySources = {}): ResolvedLlamaServer[] {
 	const { project = null, global = null, env = {} } = sources;

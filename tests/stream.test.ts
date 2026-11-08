@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import type { Model, Context } from "@earendil-works/pi-ai";
+import type { Model, TranscriptContext } from "@earendil-works/pi-ai";
 import {
 	createProgressFetch,
 	createProgressStreamSimple,
@@ -64,11 +64,12 @@ function makeModel(): Model<"openai-completions"> {
 	} as unknown as Model<"openai-completions">;
 }
 
-function makeContext(): Context {
+function makeContext(): TranscriptContext {
+	// Pi builds this with `normalizeContext()`; the shape is not load-bearing
+	// here because the tee passes it through to pi-ai untouched.
 	return {
-		systemPrompt: "",
 		messages: [{ role: "user", content: "hi" }],
-	} as unknown as Context;
+	} as unknown as TranscriptContext;
 }
 
 describe("teeSse", () => {

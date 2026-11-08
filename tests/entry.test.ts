@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type {
 	AssistantMessageEventStream,
-	Context,
+	TranscriptContext,
 	Model,
 	SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
@@ -83,11 +83,10 @@ function makeModel(): Model<"openai-completions"> {
 	} as unknown as Model<"openai-completions">;
 }
 
-function makeContext(): Context {
+function makeContext(): TranscriptContext {
 	return {
-		systemPrompt: "",
 		messages: [{ role: "user", content: "hi" }],
-	} as unknown as Context;
+	} as unknown as TranscriptContext;
 }
 
 // --- tests -------------------------------------------------------------------
@@ -174,7 +173,7 @@ describe("extension entry", () => {
 		const streamSimple = registrations[0].config
 			.streamSimple as (
 			model: Model<"openai-completions">,
-			context: Context,
+			context: TranscriptContext,
 			options?: SimpleStreamOptions,
 		) => AssistantMessageEventStream;
 		const stream = streamSimple(makeModel(), makeContext(), { apiKey: "sk-test" });

@@ -2,7 +2,7 @@ import { streamSimple as openaiCompletionsStreamSimple } from "@earendil-works/p
 import type {
 	Api,
 	Model,
-	Context,
+	TranscriptContext,
 	AssistantMessageEventStream,
 	SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
@@ -96,6 +96,15 @@ export function createProgressFetch(
  * `Model<"openai-completions">` is safe because the provider is registered
  * with `api: "openai-completions"` (ticket 04).
  *
+ * Pi hands provider streams a normalized `TranscriptContext` (the prompt and
+ * tool declarations live in its system messages; `ProviderConfig.streamSimple`
+ * declares `TranscriptContext` since pi 0.86). It is passed through untouched,
+ * and so is every `options` field except `fetch`: pi's custom-provider
+ * contract requires a `streamSimple` to honour `options.onPayload` (which is
+ * how `before_provider_request`, and therefore this package's
+ * `return_progress` flag, reaches the request), `options.onResponse`, and
+ * `options.onProviderStreamEvent`. Replacing `fetch` keeps all of them.
+ *
  * `stream.result()` resolves on the stream's terminal event (done, error, or
  * the error event pushed on abort), so both trackers are finished and the
  * working message is cleared on completion, error, and abort alike.
@@ -105,10 +114,10 @@ export function createProgressStreamSimple(
 	baseFetch: typeof globalThis.fetch = globalThis.fetch,
 ): (
 	model: Model<Api>,
-	context: Context,
+	context: TranscriptContext,
 	options?: SimpleStreamOptions,
 ) => AssistantMessageEventStream {
-	return (model: Model<Api>, context: Context, options?: SimpleStreamOptions) => {
+	return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
 		const prefill = new PrefillProgressTracker((message) => display.set(message));
 		const thinking = new ThinkingProgressTracker((message) => display.set(message));
 		const fetch = createProgressFetch(
