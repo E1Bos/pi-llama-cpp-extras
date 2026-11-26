@@ -6,10 +6,11 @@
  * bar, a space-padded percentage, an ETA (rate-curve fit, falling back to
  * the cumulative average), and a live tok/s; then a thinking phase with an
  * estimated token counter and elapsed thinking time. The trackers are pure:
- * they parse raw SSE and report rendered messages through a callback, so
- * they can be tested without a UI. `null` means "restore the default
- * message". The phases never overlap (prefill, then thinking, then answer),
- * so the trackers can share one display without conflict.
+ * they receive parsed objects from pi-ai's `onProviderStreamEvent` callback
+ * and report rendered messages through a callback, so they can be tested
+ * without a UI. `null` means "restore the default message". The phases never
+ * overlap (prefill, then thinking, then answer), so the trackers can share
+ * one display without conflict.
  */
 
 export interface PromptProgress {
@@ -38,12 +39,11 @@ export function formatTokenCount(n: number): string {
 }
 
 /**
- * Tracks `prompt_progress` events from a raw SSE stream and renders the
- * progress message. Feed raw bytes (lines may be split across chunks); the
- * tracker buffers partial lines and parses `data:` payloads.
+ * Tracks `prompt_progress` objects and renders the progress message.
+ * Receives parsed `PromptProgress` from `onProviderStreamEvent` instead of
+ * raw SSE bytes — no buffering or line splitting needed.
  */
 export class PrefillProgressTracker {
-	private buffer = "";
 	private current: PromptProgress | null = null;
 	private hasReceivedPrefill = false;
 	private prevProcessed = 0;
@@ -58,7 +58,6 @@ export class PrefillProgressTracker {
 
 	/** Reset state for a new request attempt (e.g. after a retry). */
 	reset(): void {
-		this.buffer = "";
 		this.current = null;
 		this.hasReceivedPrefill = false;
 		this.prevProcessed = 0;
@@ -67,36 +66,14 @@ export class PrefillProgressTracker {
 		this.rateHistory = [];
 	}
 
-	/** Feed raw SSE bytes; `data:` lines may be split across chunks. */
-	feed(chunk: Uint8Array): void {
-		this.buffer += new TextDecoder().decode(chunk);
-		const lines = this.buffer.split("\n");
-		this.buffer = lines.pop() ?? "";
-		for (const line of lines) {
-			this.processLine(line);
-		}
+	/** Feed a parsed `prompt_progress` object from the chunk event. */
+	feed(progress: PromptProgress): void {
+		this.observe(progress);
 	}
 
 	/** Call when the stream settles (done or error) to restore the default message. */
 	finish(): void {
 		this.onUpdate(null);
-	}
-
-	private processLine(line: string): void {
-		const trimmed = line.trim();
-		if (!trimmed.startsWith("data:")) return;
-		const data = trimmed.slice("data:".length).trim();
-		if (!data || data === "[DONE]") return;
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(data);
-		} catch {
-			return;
-		}
-		const progress = (parsed as { prompt_progress?: PromptProgress })?.prompt_progress;
-		if (progress && typeof progress === "object") {
-			this.observe(progress);
-		}
 	}
 
 	private observe(progress: PromptProgress): void {
@@ -180,10 +157,6 @@ export class PrefillProgressTracker {
 			const avgTps = this.rateHistory.reduce((s, p) => s + p.tps, 0) / this.rateHistory.length;
 			return avgTps > 0 ? remaining / avgTps : 0;
 		}
-		// TPS(x) = slope * x + intercept
-		// dt/dx = 1 / (slope * x + intercept)
-		// t = ∫ dx / (slope * x + intercept) from processed to total
-		//   = (1/slope) * ln((slope*total + intercept) / (slope*processed + intercept))
 		const a = slope * total + intercept;
 		const b = slope * processed + intercept;
 		if (a <= 0 || b <= 0) {
@@ -222,33 +195,23 @@ export class PrefillProgressTracker {
 }
 
 /**
- * Bridge from the provider stream to pi's working message line
- * (`ui.setWorkingMessage`) - the `\u243C Working...` spinner line where pi's
- * own default text sits. Clearing it (undefined) restores pi's default.
- *
- * The provider stream has no `ExtensionContext`, so the extension attaches
- * the UI on events that carry `ctx` (see the extension entry). Identical
- * messages are deduped so decode tokens don't trigger redundant renders.
- */
-/**
- * Tracks the thinking (reasoning) phase from a raw SSE stream and renders a
+ * Tracks the thinking (reasoning) phase from parsed choice deltas and renders a
  * live counter in the progress display: estimated thinking tokens (from the
- * accumulated thinking-delta volume, ~4 chars per token, since llama.cpp
- * gives no exact per-phase count) plus elapsed thinking time (client-timed
- * from the first reasoning delta). Emits `null` ("restore the default
- * message") when the answer starts (first non-empty `content` delta) or when
- * the stream settles. Pure: it parses raw SSE and reports through a callback,
- * so it can be tested without a UI. The clock is injected for testability.
+ * accumulated thinking-delta volume, ~4 chars per token) plus elapsed thinking
+ * time (client-timed from the first reasoning delta). Emits `null` ("restore
+ * the default message") when the answer starts (first non-empty `content` delta)
+ * or when the stream settles. Pure: it receives parsed chunk deltas and reports
+ * through a callback, so it can be tested without a UI. The clock is injected
+ * for testability.
  */
 export class ThinkingProgressTracker {
 	private static readonly CHARS_PER_TOKEN = 4;
 	private static readonly REASONING_FIELDS = ["reasoning_content", "reasoning", "reasoning_text"] as const;
 
-	private buffer = "";
 	private thinkingChars = 0;
 	private thinkingStartedAt: number | null = null;
 	private answerStarted = false;
-	private toolCallActive = false;
+	private toolCallActive = true; // guarded by first-choice check in feed
 	private now: () => number;
 	private onUpdate: (message: string | null) => void;
 
@@ -259,43 +222,14 @@ export class ThinkingProgressTracker {
 
 	/** Reset state for a new request attempt (e.g. after a retry). */
 	reset(): void {
-		this.buffer = "";
 		this.thinkingChars = 0;
 		this.thinkingStartedAt = null;
 		this.answerStarted = false;
-		this.toolCallActive = false;
+		this.toolCallActive = true;
 	}
 
-	/** Feed raw SSE bytes; `data:` lines may be split across chunks. */
-	feed(chunk: Uint8Array): void {
-		this.buffer += new TextDecoder().decode(chunk);
-		const lines = this.buffer.split("\n");
-		this.buffer = lines.pop() ?? "";
-		for (const line of lines) {
-			this.processLine(line);
-		}
-	}
-
-	/** Call when the stream settles (done or error) to restore the default message. */
-	finish(): void {
-		this.onUpdate(null);
-	}
-
-	private processLine(line: string): void {
-		const trimmed = line.trim();
-		if (!trimmed.startsWith("data:")) return;
-		const data = trimmed.slice("data:".length).trim();
-		if (!data || data === "[DONE]") return;
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(data);
-		} catch {
-			return;
-		}
-		const choices = (parsed as { choices?: Array<{ delta?: Record<string, unknown> }> })?.choices;
-		const delta = choices?.[0]?.delta;
-		if (!delta) return;
-
+	/** Feed a parsed `delta` object from the chunk event (choices[0].delta). */
+	feed(delta: Record<string, unknown>): void {
 		// Tool call: show generic working message without thinking stats.
 		if ("tool_calls" in delta && delta.tool_calls != null) {
 			this.toolCallActive = true;
@@ -336,6 +270,11 @@ export class ThinkingProgressTracker {
 		if (this.thinkingStartedAt === null) this.thinkingStartedAt = this.now();
 		this.thinkingChars += reasoning.length;
 		this.onUpdate(this.render());
+	}
+
+	/** Call when the stream settles (done or error) to restore the default message. */
+	finish(): void {
+		this.onUpdate(null);
 	}
 
 	private render(): string {

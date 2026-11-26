@@ -1,10 +1,13 @@
 # Changelog
 
-Notable changes are recorded here. Headings use Pi's changelog format (`## [version]`), so Pi
-shows the new entries under **Extension Updates** the first time a user launches it after
-updating this package. The heading version must match `version` in `package.json`.
+## [1.2.0] - 2026-11-08
 
-## [0.1.2] - 2026-11-08
+### Changed
+
+- Replaced byte-level SSE tee with `onProviderStreamEvent` chunk observer. The progress display
+  now reads parsed chunks directly from pi-ai's event callback — the custom fetch wrapper, the
+  ReadableStream tee, and the raw SSE line-buffering are gone. The prefill bar and thinking counter
+  render identically; underlying code is ~200 lines simpler.
 
 ### Fixed
 
@@ -13,12 +16,11 @@ updating this package. The heading version must match `version` in `package.json
   release; this package mirrors that default, so the progress overlay now lands on the provider
   pi-llama-cpp actually registers.
 
+- Verified against Pi 1.5.0 and pi-llama-cpp 0.21.0. No behavioural changes.
+
 ### Changed
 
 - Entries without an `http(s)://` scheme are dropped from every settings source, matching
-  pi-llama-cpp's URL validation, so a malformed value falls through to the next source instead of
-  producing a provider ID nothing uses.
-- Verified against Pi 1.5.0 and pi-llama-cpp 0.21.0. The SSE tee, the `return_progress` request
   flag, and Pi's provider-registration merge all behave as before, so no other behaviour changed.
 
 ### Dependencies

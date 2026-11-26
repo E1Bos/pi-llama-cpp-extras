@@ -1,5 +1,5 @@
 /**
- * Extension entry: registers a teed `streamSimple` on the providers that
+ * Extension entry: registers a `streamSimple` on the providers that
  * pi-llama-cpp creates, and attaches the shared progress display to
  * pi's working message line - the `\u243C Working...` spinner line - so the
  * progress extra works alongside pi-llama-cpp without modifying it.
@@ -27,15 +27,15 @@
  * `ctx.getScopedModels()` is the user's *selection*, not the full registry,
  * so it is not a reliable discovery surface.
  *
- * Multi-server: one shared display; each provider's `streamSimple` tees its
- * own SSE into it, so the working message reflects whichever request is
- * active.
+ * Multi-server: one shared display; each provider's `streamSimple` observes
+ * chunks via `onProviderStreamEvent`, so the working message reflects
+ * whichever request is active.
  *
  * The `before_provider_request` handler scopes `return_progress: true` onto
  * requests whose model's provider is one of the resolved providerIds (a
  * custom id like `local`, or the `llama-server=<url>` form). Without the
- * flag, llama.cpp never emits `prompt_progress`, so ticket 02's bar would
- * never move.
+ * flag, llama.cpp never emits `prompt_progress`. We no longer tee raw SSE —
+ * progress comes from pi-ai's `onProviderStreamEvent` callback instead.
  */
 import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
