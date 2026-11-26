@@ -44,7 +44,7 @@ npm test
 npm run typecheck
 ```
 
-Tested on pi `1.5.0` and pi-llama-cpp `0.21.0`.
+Tested on pi `1.6.1` and pi-llama-cpp `0.21.0`.
 
 ## License
 
