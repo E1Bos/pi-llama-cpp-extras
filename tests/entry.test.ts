@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readAutoTitle, settingsPath } from "../src/title-settings";
 import type {
 	AssistantMessageEventStream,
 	TranscriptContext,
@@ -9,29 +13,60 @@ import type {
 	BeforeProviderRequestEvent,
 	ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
-import entry, { createProgressEntry } from "../src/index";
+import entry, { createEntry } from "../src/index";
 
 // --- fakes -----------------------------------------------------------------
 
 type FakeCtx = {
-	ui?: { setWorkingMessage: (message?: string) => void };
+	ui?: { setWorkingMessage?: (message?: string) => void; notify?: (message: string, type?: string) => void };
 	hasUI?: boolean;
+	mode?: string;
+	isIdle?: () => boolean;
 	model?: { provider: string } | undefined;
+	sessionManager?: { getBranch: () => unknown[] };
+	modelRegistry?: { streamSimple: (model: unknown, context: unknown, options?: unknown) => unknown };
 };
 type EventHandler = (event: unknown, ctx: FakeCtx) => unknown;
 
+/**
+ * The real Pi keeps every handler registered for an event, and this package now
+ * registers two of its own for `turn_start`, so the fake stores a list.
+ */
 function makeFakePi() {
 	const registrations: Array<{ id: string; config: Record<string, unknown> }> = [];
-	const handlers = new Map<string, EventHandler>();
+	const handlers = new Map<string, EventHandler[]>();
+	const commands = new Map<string, { description?: string; handler: (args: string, ctx: unknown) => Promise<void> }>();
+	let sessionName: string | undefined;
+	const set: string[] = [];
 	const pi = {
 		registerProvider: (id: string, config: Record<string, unknown>) => {
 			registrations.push({ id, config });
 		},
 		on: (event: string, handler: EventHandler) => {
-			handlers.set(event, handler);
+			handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+		},
+		registerCommand: (name: string, options: { description?: string; handler: (args: string, ctx: unknown) => Promise<void> }) => {
+			commands.set(name, options);
+		},
+		getSessionName: () => sessionName,
+		setSessionName: (name: string) => {
+			set.push(name);
+			sessionName = name;
 		},
 	};
-	return { pi: pi as unknown as ExtensionAPI, registrations, handlers };
+	const emit = async (event: string, payload: unknown, ctx: FakeCtx) => {
+		let last: unknown;
+		for (const handler of handlers.get(event) ?? []) last = await handler(payload, ctx);
+		return last;
+	};
+	return {
+		pi: pi as unknown as ExtensionAPI,
+		registrations,
+		handlers,
+		commands,
+		emit,
+		session: { get name() { return sessionName; }, set },
+	};
 }
 
 function makeSseResponse(sseText: string): Response {
@@ -89,6 +124,35 @@ function makeContext(): TranscriptContext {
 	} as unknown as TranscriptContext;
 }
 
+/**
+ * A context the auto-title entry accepts: a main TUI session, an idle agent,
+ * and a transcript with one user message.
+ */
+function autoTitleCtx(provider: string, extraEntries: unknown[] = []): FakeCtx {
+	return {
+		mode: "tui",
+		isIdle: () => true,
+		model: { provider },
+		sessionManager: {
+			getBranch: () => [
+				{ type: "message", message: { role: "user", content: "rename sessions", timestamp: 0 } },
+				...extraEntries,
+			],
+		},
+		modelRegistry: {
+			streamSimple: () => ({
+				result: () => Promise.resolve({ stopReason: "stop", content: [] }),
+			}),
+		},
+		ui: { notify: () => {} },
+	};
+}
+
+/** Let the entry's promise chain run to a settled state. */
+async function flush(): Promise<void> {
+	for (let i = 0; i < 8; i++) await Promise.resolve();
+}
+
 // --- tests -------------------------------------------------------------------
 
 describe("extension entry", () => {
@@ -98,7 +162,7 @@ describe("extension entry", () => {
 
 	it("registers a streamSimple overlay on each resolved providerId (0.10.0 layout)", () => {
 		const { pi, registrations } = makeFakePi();
-		createProgressEntry({
+		createEntry({
 			projectSettings: () => null,
 			globalSettings: () => ({
 				llamaSettings: {
@@ -126,7 +190,7 @@ describe("extension entry", () => {
 
 	it("keeps the prefixed providerId for legacy llamaServerUrl configs", () => {
 		const { pi, registrations } = makeFakePi();
-		createProgressEntry({
+		createEntry({
 			projectSettings: () => null,
 			globalSettings: () => ({
 				llamaServerUrl: "http://global:8080; http://global:8081",
@@ -151,8 +215,8 @@ describe("extension entry", () => {
 		// entry runs so the parsed chunks drive the display end to end.
 		const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => makeSseResponse(sse));
 
-		const { pi, registrations, handlers } = makeFakePi();
-		createProgressEntry({
+		const { pi, registrations, emit } = makeFakePi();
+		createEntry({
 			projectSettings: () => null,
 			globalSettings: () => null,
 			env: {},
@@ -165,8 +229,8 @@ describe("extension entry", () => {
 		};
 
 		// Both events attach the display (acceptance 4).
-		handlers.get("before_agent_start")!({}, ctx);
-		handlers.get("turn_start")!({}, ctx);
+		await emit("before_agent_start", {}, ctx);
+		await emit("turn_start", {}, ctx);
 
 		// A request on the default-server provider drives progress into the
 		// attached working message line.
@@ -191,7 +255,7 @@ describe("extension entry", () => {
 
 	it("scopes return_progress: true onto resolved provider ids and passes others through", () => {
 		const { pi, handlers } = makeFakePi();
-		createProgressEntry({
+		createEntry({
 			projectSettings: () => null,
 			globalSettings: () => ({
 				llamaSettings: {
@@ -204,7 +268,7 @@ describe("extension entry", () => {
 			env: {},
 		})(pi);
 
-		const handler = handlers.get("before_provider_request");
+		const handler = handlers.get("before_provider_request")?.[0];
 		expect(handler).toBeDefined();
 
 		// A custom-id provider gets the flag on a new payload object.
@@ -246,13 +310,116 @@ describe("extension entry", () => {
 		expect(handler!(foreignEvent, { model: undefined })).toBe(foreignEvent.payload);
 	});
 
+	it("auto-titles a llama.cpp session through the composed entry", async () => {
+		const requested: Array<{ provider: string }> = [];
+		const { pi, emit, session } = makeFakePi();
+		createEntry({
+			projectSettings: () => null,
+			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
+			env: {},
+			isAutoTitleEnabled: () => true,
+			generateTitle: async (request) => {
+				requested.push({ provider: request.model.provider });
+				return "Rename sessions";
+			},
+		})(pi);
+
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await flush();
+
+		expect(requested.map((r) => r.provider)).toEqual(["local"]);
+		expect(session.set).toEqual(["Rename sessions"]);
+	});
+
+	it("does not auto-title a session on a provider outside the resolved set", async () => {
+		const requested: string[] = [];
+		const { pi, emit, session } = makeFakePi();
+		createEntry({
+			projectSettings: () => null,
+			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
+			env: {},
+			isAutoTitleEnabled: () => true,
+			generateTitle: async (request) => {
+				requested.push(request.model.provider);
+				return "Should not happen";
+			},
+		})(pi);
+
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("anthropic", []));
+		await flush();
+
+		expect(requested).toEqual([]);
+		expect(session.set).toEqual([]);
+	});
+
+	it("registers /auto-title and makes the toggle stop the requests", async () => {
+		const requested: string[] = [];
+		const notices: Array<{ message: string; type?: string }> = [];
+		let enabled = true;
+		const saved: boolean[] = [];
+		const { pi, emit, commands, session } = makeFakePi();
+		createEntry({
+			projectSettings: () => null,
+			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
+			env: {},
+			isAutoTitleEnabled: () => enabled,
+			saveAutoTitleEnabled: (value) => {
+				saved.push(value);
+				enabled = value;
+			},
+			generateTitle: async (request) => {
+				requested.push(request.model.provider);
+				return "Rename sessions";
+			},
+		})(pi);
+
+		expect(commands.has("auto-title")).toBe(true);
+
+		await commands.get("auto-title")!.handler("off", {
+			ui: { notify: (message: string, type?: string) => notices.push({ message, type }) },
+		});
+		expect(saved).toEqual([false]);
+
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await flush();
+		expect(requested).toEqual([]);
+
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await flush();
+		expect(session.set).toEqual([]);
+	});
+
+	it("persists the toggle to the settings file when no storage is injected", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pilce-entry-"));
+		try {
+			const { pi, commands } = makeFakePi();
+			const notify = vi.fn();
+			createEntry({
+				projectSettings: () => null,
+				globalSettings: () => null,
+				env: {},
+			agentDir: () => dir,
+			})(pi);
+
+			await commands.get("auto-title")!.handler("off", { ui: { notify } });
+			expect(readAutoTitle(settingsPath(dir))).toBe(false);
+
+			await commands.get("auto-title")!.handler("on", { ui: { notify } });
+			expect(readAutoTitle(settingsPath(dir))).toBe(true);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("runs the default entry against a capturing pi without throwing", () => {
-		const { pi, registrations, handlers } = makeFakePi();
+		const { pi, registrations, handlers, commands } = makeFakePi();
 		entry(pi);
 		// Whatever the machine's settings are, the cascade resolves to at
 		// least the default server.
 		expect(registrations.length).toBeGreaterThanOrEqual(1);
 		expect(handlers.has("before_agent_start")).toBe(true);
 		expect(handlers.has("turn_start")).toBe(true);
+		expect(handlers.has("agent_settled")).toBe(true);
+		expect(commands.has("auto-title")).toBe(true);
 	});
 });

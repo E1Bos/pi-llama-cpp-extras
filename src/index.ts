@@ -1,14 +1,17 @@
 /**
- * Extension entry: registers a `streamSimple` on the providers that
- * pi-llama-cpp creates, and attaches the shared progress display to
- * pi's working message line - the `\u243C Working...` spinner line - so the
- * progress extra works alongside pi-llama-cpp without modifying it.
+ * Extension entry: the two extras in this package, wired onto one set of
+ * resolved llama.cpp servers.
+ *
+ * **Progress display.** Registers a `streamSimple` on the providers that
+ * pi-llama-cpp creates and attaches the shared progress display to pi's working
+ * message line, the `⼼ Working...` spinner line, so the progress extra works
+ * alongside pi-llama-cpp without modifying it.
  *
  * pi-llama-cpp registers one provider per server, under `server.id` when
  * configured (e.g. `"local"`) and `llama-server=<baseUrl>` otherwise, with
  * `{name, baseUrl, api, apiKey, models}` and no `streamSimple`. Pi merges
- * provider registrations by key: registering the same providerId overlays
- * the defined keys on the previous registration (in either order, whichever
+ * provider registrations by key: registering the same providerId overlays the
+ * defined keys on the previous registration (in either order, whichever
  * extension registers first), so this package declares only the overlay keys
  * and the composed provider keeps pi-llama-cpp's base config while routing
  * through this package's `streamSimple` (the provider's `api` is
@@ -22,41 +25,57 @@
  * pi-llama-cpp's settings reader does: `LLAMA_SERVER_URL` env →
  * `llamaSettings.servers[].url` → legacy top-level `llamaServerUrl` →
  * `http://127.0.0.1:9931`, split on `;`, filtered to `http(s)://` entries,
- * with `id` from a matching
- * `llamaSettings.servers` entry overriding the `llama-server=<url>` id.
- * `ctx.getScopedModels()` is the user's *selection*, not the full registry,
- * so it is not a reliable discovery surface.
+ * with `id` from a matching `llamaSettings.servers` entry overriding the
+ * `llama-server=<url>` id. `ctx.getScopedModels()` is the user's *selection*,
+ * not the full registry, so it is not a reliable discovery surface.
  *
  * Multi-server: one shared display; each provider's `streamSimple` observes
- * chunks via `onProviderStreamEvent`, so the working message reflects
- * whichever request is active.
+ * chunks via `onProviderStreamEvent`, so the working message reflects whichever
+ * request is active.
  *
  * The `before_provider_request` handler scopes `return_progress: true` onto
- * requests whose model's provider is one of the resolved providerIds (a
- * custom id like `local`, or the `llama-server=<url>` form). Without the
- * flag, llama.cpp never emits `prompt_progress`. We no longer tee raw SSE —
- * progress comes from pi-ai's `onProviderStreamEvent` callback instead.
+ * requests whose model's provider is one of the resolved providerIds (a custom
+ * id like `local`, or the `llama-server=<url>` form). Without the flag,
+ * llama.cpp never emits `prompt_progress`. We no longer tee raw SSE, progress
+ * comes from pi-ai's `onProviderStreamEvent` callback instead. Pi only wires
+ * that handler into the agent loop, so this package's own background requests
+ * (the title request) never carry the flag either.
+ *
+ * **Auto-title.** `createAutoTitleEntry` names a session from its first turn
+ * using the model that is already loaded, gated on the same providerIds, with a
+ * `/auto-title` toggle. It is on by default; see `auto-title.ts` and
+ * `title-settings.ts`.
  */
 import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createAutoTitleEntry, generateTitleWithModel, type AutoTitleDeps, type TitleGenerator } from "./auto-title";
+import { readAutoTitle, settingsPath, writeAutoTitle } from "./title-settings";
 import { resolveLlamaServers } from "./discovery";
 import { WorkingMessageDisplay } from "./progress";
 import { createProgressStreamSimple } from "./stream";
 
-export interface ProgressEntryDeps {
+export interface EntryDeps {
 	/** Reads the project settings (default: pi's project settings). */
 	projectSettings?: () => Record<string, unknown> | null;
 	/** Reads the global settings (default: pi's global settings). */
 	globalSettings?: () => Record<string, unknown> | null;
 	/** Environment source (default: `process.env` for `LLAMA_SERVER_URL`). */
 	env?: Record<string, string | undefined>;
+	/** Auto-title toggle read (default: this package's settings file). */
+	isAutoTitleEnabled?: () => boolean;
+	/** Auto-title toggle write (default: this package's settings file). */
+	saveAutoTitleEnabled?: (enabled: boolean) => void;
+	/** Title model call (default: the loaded model, via pi's model registry). */
+	generateTitle?: TitleGenerator;
+	/** Agent dir for the settings file (default: pi's agent dir). */
+	agentDir?: () => string;
 }
 
 /**
  * Build the extension factory. `deps` are injectable for tests; the defaults
  * read pi's real project/global settings and `process.env`.
  */
-export function createProgressEntry(deps: ProgressEntryDeps = {}) {
+export function createEntry(deps: EntryDeps = {}) {
 	const env = deps.env ?? process.env;
 	let settingsManager: SettingsManager | undefined;
 	const manager = () =>
@@ -109,9 +128,26 @@ export function createProgressEntry(deps: ProgressEntryDeps = {}) {
 		// line is live for the whole turn.
 		pi.on("before_agent_start", (_event, ctx) => display.attach(ctx));
 		pi.on("turn_start", (_event, ctx) => display.attach(ctx));
+
+		// Auto-title shares the resolved providerIds, so a session on a
+		// foreign provider is never touched. Storage defaults are wired here
+		// rather than inside the entry, so `createAutoTitleEntry` never writes
+		// to a real agent dir when a test injects its own toggle reader.
+		const agentDir = deps.agentDir ?? getAgentDir;
+		const autoTitleDeps: AutoTitleDeps = {
+			providerIds: () => providerIds,
+			isEnabled:
+				deps.isAutoTitleEnabled ?? (() => readAutoTitle(settingsPath(agentDir()))),
+			saveEnabled:
+				deps.saveAutoTitleEnabled ??
+				((value: boolean) => writeAutoTitle(settingsPath(agentDir()), value)),
+			generate: deps.generateTitle ?? generateTitleWithModel,
+		};
+		if (deps.agentDir) autoTitleDeps.agentDir = deps.agentDir;
+		createAutoTitleEntry(autoTitleDeps)(pi);
 	};
 }
 
 export default (pi: ExtensionAPI) => {
-	createProgressEntry()(pi);
+	createEntry()(pi);
 };

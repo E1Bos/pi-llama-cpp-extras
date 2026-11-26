@@ -11,6 +11,7 @@ import {
 	WorkingProgressTracker,
 	WorkingMessageDisplay,
 } from "./progress";
+import { isBackgroundRequest, withoutBackgroundRequest } from "./background-request";
 
 /**
  * Build a `streamSimple` handler that drives pi's working message line
@@ -26,6 +27,12 @@ import {
  * built-in OpenAI-completions streamSimple still assembles the response
  * from the same chunks, so model output is unaffected.
  *
+ * Requests this package started itself (the title request, marked in
+ * `background-request.ts`) take a shortcut past the trackers. This overlay is
+ * keyed by provider and `api`, not by caller, so without the marker a title
+ * request would drive the working message line and clear whatever a real turn
+ * had drawn there.
+ *
  * `stream.result()` resolves on the stream's terminal event (done, error,
  * or abort), so both trackers are finished and the working message is
  * cleared on completion, error, and abort alike.
@@ -38,6 +45,16 @@ export function createProgressStreamSimple(
 	options?: SimpleStreamOptions,
 ) => AssistantMessageEventStream {
 	return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
+		// Background work: forward to the built-in stream untouched, minus our
+		// marker, and never touch the display.
+		if (isBackgroundRequest(options)) {
+			return openaiCompletionsStreamSimple(
+				model as Model<"openai-completions">,
+				context,
+				withoutBackgroundRequest(options as SimpleStreamOptions),
+			);
+		}
+
 		const working = new WorkingProgressTracker((message) => display.set(message));
 		display.start();
 

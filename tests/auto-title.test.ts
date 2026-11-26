@@ -1,0 +1,379 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createAutoTitleEntry, type TitleGenerator, type TitleRequest } from "../src/auto-title";
+import { TITLE_MAX_LAUNCHES, TITLE_TIMEOUT_MS } from "../src/title";
+
+// --- harness -----------------------------------------------------------------
+
+type AnyHandler = (event: any, ctx: any) => unknown;
+
+interface HarnessOptions {
+	/** Start the session with a name, as if the user or a fork brought one. */
+	name?: string;
+	/** Model provider the session is on. */
+	provider?: string;
+	/** Toggle state as read from settings. */
+	enabled?: boolean;
+	/** `sessionManager.getBranch()` entries. */
+	entries?: unknown[];
+	/** Model call (default: resolves `"Qwen3 setup"`). */
+	generate?: TitleGenerator;
+}
+
+const DEFAULT_ENTRIES = [
+	{ type: "message", message: { role: "user", content: "rename sessions", timestamp: 0 } },
+	{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "Sure." }] } },
+	{ type: "custom", customType: "other", data: {} },
+];
+
+function makeHarness(options: HarnessOptions = {}) {
+	const calls: TitleRequest[] = [];
+	const generator = options.generate ?? (async () => "Qwen3 setup");
+	const recordingGenerator: TitleGenerator = async (request) => {
+		calls.push(request);
+		return generator(request);
+	};
+
+	let sessionName = options.name;
+	const written: string[] = [];
+	const notices: Array<{ message: string; type?: string }> = [];
+	const handlers = new Map<string, AnyHandler[]>();
+	const commands = new Map<string, { description?: string; handler: (args: string, ctx: any) => Promise<void> }>();
+
+	const ctx = {
+		mode: "tui",
+		hasUI: true,
+		isIdle: () => true,
+		model: { id: "qwen3", provider: options.provider ?? "local" },
+		modelRegistry: { streamSimple: vi.fn() },
+		sessionManager: {
+			getBranch: () => options.entries ?? DEFAULT_ENTRIES,
+		},
+		ui: {
+			notify: (message: string, type?: string) => {
+				notices.push({ message, type });
+			},
+		},
+	};
+
+	const pi = {
+		on(event: string, handler: AnyHandler) {
+			handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+		},
+		registerCommand(name: string, options: { description?: string; handler: (args: string, ctx: any) => Promise<void> }) {
+			commands.set(name, options);
+		},
+		getSessionName: () => sessionName,
+		setSessionName(name: string) {
+			written.push(name);
+			sessionName = name;
+		},
+	};
+
+	// A settings file the test can see through: reads come from `enabled`,
+	// writes are recorded and applied, so `/auto-title` needs no real file.
+	let enabled = options.enabled ?? true;
+	const saved: boolean[] = [];
+	createAutoTitleEntry({
+		providerIds: () => new Set(["local", "llama-server=http://127.0.0.1:9931"]),
+		isEnabled: () => enabled,
+		saveEnabled: (value) => {
+			saved.push(value);
+			enabled = value;
+		},
+		generate: recordingGenerator,
+	})(pi as unknown as ExtensionAPI);
+
+	/** Let queued microtasks and the entry's promise chain run. */
+	const flush = async () => {
+		for (let i = 0; i < 8; i++) await Promise.resolve();
+	};
+
+	return {
+		ctx,
+		calls,
+		written,
+		notices,
+		saved,
+		get sessionName() {
+			return sessionName;
+		},
+		/** Rename behind the extension's back, the way `/name` would. */
+		setName(name: string | undefined) {
+			sessionName = name;
+		},
+		async dispatch(event: string, payload: unknown = {}) {
+			for (const handler of handlers.get(event) ?? []) await handler(payload, ctx);
+		},
+		async command(args: string) {
+			await commands.get("auto-title")!.handler(args, ctx);
+		},
+		commandCount: () => commands.size,
+		hasCommand: (name: string) => commands.has(name),
+		flush,
+	};
+}
+
+/** A generator whose result the test releases by hand. */
+function deferred() {
+	let resolve!: (title: string) => void;
+	let reject!: (error: Error) => void;
+	const promise = new Promise<string>((res, rej) => {
+		resolve = res;
+		reject = rej;
+	});
+	return { promise, resolve, reject };
+}
+
+afterEach(() => {
+	vi.useRealTimers();
+});
+
+// --- tests -------------------------------------------------------------------
+
+describe("auto-title", () => {
+	it("titles a session once, after the first settled turn", async () => {
+		const h = makeHarness();
+
+		await h.dispatch("agent_settled", { aborted: false });
+		await h.flush();
+
+		expect(h.calls).toHaveLength(1);
+		expect(h.written).toEqual(["Qwen3 setup"]);
+		expect(h.sessionName).toBe("Qwen3 setup");
+
+		// A second settled turn must not ask again.
+		await h.dispatch("agent_settled", { aborted: false });
+		await h.flush();
+		expect(h.calls).toHaveLength(1);
+		expect(h.written).toHaveLength(1);
+	});
+
+	it("hands the generator the first prompt and the first answer", async () => {
+		const h = makeHarness();
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+
+		expect(h.calls[0].turns).toEqual({ prompt: "rename sessions", answer: "Sure." });
+		expect(h.calls[0].model).toMatchObject({ provider: "local" });
+		expect(h.calls[0].signal).toBeInstanceOf(AbortSignal);
+	});
+
+	it("reads a fresh session's transcript from the session manager, not an event", async () => {
+		const h = makeHarness({
+			entries: [
+				{ type: "message", message: { role: "user", content: "why is prefill slow", timestamp: 0 } },
+			],
+		});
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls[0].turns.prompt).toBe("why is prefill slow");
+		expect(h.calls[0].turns.answer).toBe("");
+	});
+
+	it("stays silent when the toggle is off", async () => {
+		const h = makeHarness({ enabled: false });
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toEqual([]);
+		expect(h.written).toEqual([]);
+	});
+
+	it("ignores a session on a provider this package does not own", async () => {
+		const h = makeHarness({ provider: "anthropic" });
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toEqual([]);
+	});
+
+	it("never renames a session that already has a name", async () => {
+		const h = makeHarness({ name: "My hand-written name" });
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toEqual([]);
+		expect(h.written).toEqual([]);
+
+		// And it does not keep checking either: the name marks the session taken.
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toEqual([]);
+	});
+
+	it("only runs in a main TUI session with an idle agent", async () => {
+		const headless = makeHarness();
+		await headless.dispatch("session_start");
+		headless.ctx.mode = "rpc";
+		await headless.dispatch("agent_settled", {});
+		await headless.flush();
+		expect(headless.calls).toEqual([]);
+
+		const busy = makeHarness();
+		busy.ctx.isIdle = () => false;
+		await busy.dispatch("agent_settled", {});
+		await busy.flush();
+		expect(busy.calls).toEqual([]);
+	});
+
+	it("skips a turn that ended because the user aborted it", async () => {
+		const h = makeHarness();
+		await h.dispatch("agent_settled", { aborted: true });
+		await h.flush();
+		expect(h.calls).toEqual([]);
+	});
+
+	it("does not ask when the transcript has no prompt yet", async () => {
+		const h = makeHarness({ entries: [] });
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toEqual([]);
+	});
+
+	it("keeps a name the user chose while the request was in flight", async () => {
+		const pending = deferred();
+		const h = makeHarness({
+			generate: () => pending.promise,
+		});
+
+		await h.dispatch("agent_settled", {});
+		expect(h.calls).toHaveLength(1);
+
+		// The user names the session, then our reply arrives too late.
+		h.setName("What I called it");
+		pending.resolve("Qwen3 setup");
+		await h.flush();
+
+		expect(h.written).toEqual([]);
+		expect(h.sessionName).toBe("What I called it");
+	});
+
+	it("gives up for good when the user renames the session mid-request", async () => {
+		const pending = deferred();
+		const h = makeHarness({ generate: () => pending.promise });
+
+		await h.dispatch("agent_settled", {});
+		await h.dispatch("session_info_changed", { name: "What I called it" });
+		pending.resolve("Qwen3 setup");
+		await h.flush();
+
+		expect(h.written).toEqual([]);
+
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toHaveLength(1);
+	});
+
+	it("lets a new turn cancel the request and keeps the retry budget", async () => {
+		const first = deferred();
+		const h = makeHarness({ generate: () => first.promise });
+
+		await h.dispatch("agent_settled", {});
+		expect(h.calls).toHaveLength(1);
+
+		// The user starts working again: background work is abandoned, and the
+		// abandoned launch is returned to the budget.
+		await h.dispatch("turn_start", {});
+		first.resolve("Stale title");
+		await h.flush();
+		expect(h.written).toEqual([]);
+
+		await h.dispatch("agent_settled", {});
+		expect(h.calls).toHaveLength(2);
+	});
+
+	it("caps launches after a reply that is unusable and warns once", async () => {
+		const h = makeHarness({ generate: async () => "" });
+		for (let i = 0; i < TITLE_MAX_LAUNCHES + 2; i++) {
+			await h.dispatch("agent_settled", {});
+			await h.flush();
+		}
+
+		expect(h.calls).toHaveLength(TITLE_MAX_LAUNCHES);
+		expect(h.written).toEqual([]);
+		const warnings = h.notices.filter((n) => n.type === "warning");
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0].message).toContain("did not return a usable title");
+		expect(warnings[0].message).toContain("/auto-title off");
+	});
+
+	it("caps launches after errors and reports the failure once", async () => {
+		const h = makeHarness({
+			generate: async () => {
+				throw new Error("connect ECONNREFUSED 127.0.0.1:9931");
+			},
+		});
+		for (let i = 0; i < TITLE_MAX_LAUNCHES + 2; i++) {
+			await h.dispatch("agent_settled", {});
+			await h.flush();
+		}
+
+		expect(h.calls).toHaveLength(TITLE_MAX_LAUNCHES);
+		const warnings = h.notices.filter((n) => n.type === "warning");
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0].message).toContain("ECONNREFUSED");
+	});
+
+	it("warns when the request outlives its deadline", async () => {
+		vi.useFakeTimers();
+		const h = makeHarness({
+			generate: ({ signal }) =>
+				new Promise<string>((_resolve, reject) => {
+					signal.addEventListener("abort", () => reject(new Error("aborted")));
+				}),
+		});
+
+		await h.dispatch("agent_settled", {});
+		await vi.advanceTimersByTimeAsync(TITLE_TIMEOUT_MS);
+		await h.flush();
+
+		const warnings = h.notices.filter((n) => n.type === "warning");
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0].message).toContain("timed out");
+	});
+
+	it("starts over for a new session", async () => {
+		const h = makeHarness();
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.written).toEqual(["Qwen3 setup"]);
+
+		// `/new`: fresh session, fresh budget, no name yet.
+		await h.dispatch("session_start", { reason: "new" });
+		h.setName(undefined);
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+
+		expect(h.calls).toHaveLength(2);
+		expect(h.written).toEqual(["Qwen3 setup", "Qwen3 setup"]);
+	});
+
+	it("stops titling when the toggle flips off, and resumes when it flips back on", async () => {
+		const h = makeHarness();
+
+		await h.command("off");
+		expect(h.saved).toEqual([false]);
+
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toEqual([]);
+		expect(h.written).toEqual([]);
+
+		await h.command("on");
+		expect(h.saved).toEqual([false, true]);
+
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toHaveLength(1);
+		expect(h.written).toEqual(["Qwen3 setup"]);
+	});
+
+	it("answers /auto-title status and rejects an unknown argument", async () => {
+		const h = makeHarness();
+		expect(h.hasCommand("auto-title")).toBe(true);
+
+		await h.command("status");
+		expect(h.notices.at(-1)?.message).toContain("Auto-title is on");
+
+		await h.command("nonsense");
+		expect(h.notices.at(-1)?.message).toContain("Usage: /auto-title");
+	});
+});
