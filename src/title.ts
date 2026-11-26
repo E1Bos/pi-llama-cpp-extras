@@ -81,6 +81,11 @@ export function truncateChars(text: string, maxChars: number): string {
 	return chars.length <= maxChars ? text : chars.slice(0, maxChars).join("");
 }
 
+/** Keep a one-line notification readable, clipped to `maxChars` with an ellipsis. */
+export function clipText(text: string, maxChars = 200): string {
+	return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
+}
+
 /**
  * Turn a model reply into a session name: first line only, decoration and
  * control characters removed, whitespace collapsed, clipped to `maxChars`.
@@ -108,11 +113,14 @@ export interface FirstTurnTexts {
 	answer: string;
 }
 
-/** Visible text of a user or assistant message; `""` for any other role or shape. */
-function messageText(message: unknown): string {
-	if (typeof message !== "object" || message === null) return "";
-	const { role, content } = message as { role?: unknown; content?: unknown };
-	if (role !== "user" && role !== "assistant") return "";
+/** A user or assistant message, its visible text already extracted. */
+interface VisibleTurn {
+	role: "user" | "assistant";
+	text: string;
+}
+
+/** Visible text of message content: a plain string, or its text blocks joined. */
+function contentText(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (!Array.isArray(content)) return "";
 	return content
@@ -126,6 +134,19 @@ function messageText(message: unknown): string {
 }
 
 /**
+ * The role and visible text of a user or assistant message, control characters
+ * already gone. `undefined` for any other role or shape, and for one with nothing
+ * to say, which is what lets the caller route on `role` exactly once.
+ */
+function visibleTurn(message: unknown): VisibleTurn | undefined {
+	if (typeof message !== "object" || message === null) return undefined;
+	const { role, content } = message as { role?: unknown; content?: unknown };
+	if (role !== "user" && role !== "assistant") return undefined;
+	const text = contentText(content).replace(CONTROL_CHARS, " ").trim();
+	return text ? { role, text } : undefined;
+}
+
+/**
  * The first user message and the first assistant answer, oldest first, already
  * capped for transport. Tool results, thinking blocks and image blocks are left
  * out. Empty strings mean "nothing to go on yet".
@@ -133,19 +154,17 @@ function messageText(message: unknown): string {
 export function firstTurnTexts(messages: readonly unknown[]): FirstTurnTexts {
 	const turns: FirstTurnTexts = { prompt: "", answer: "" };
 	for (const message of messages) {
-		const role = (message as { role?: unknown } | null)?.role;
-		const text = messageText(message).replace(CONTROL_CHARS, " ").trim();
-		if (!text) continue;
-		if (role === "user" && !turns.prompt) {
-			turns.prompt = truncateChars(unwrapSkillText(text), TITLE_PROMPT_MAX_CHARS);
-		} else if (role === "assistant" && !turns.answer) {
-			turns.answer = truncateChars(text, TITLE_ANSWER_MAX_CHARS);
+		const turn = visibleTurn(message);
+		if (!turn) continue;
+		if (turn.role === "user" && !turns.prompt) {
+			turns.prompt = truncateChars(unwrapSkillText(turn.text), TITLE_PROMPT_MAX_CHARS);
+		} else if (turn.role === "assistant" && !turns.answer) {
+			turns.answer = truncateChars(turn.text, TITLE_ANSWER_MAX_CHARS);
 		}
 		if (turns.prompt && turns.answer) break;
 	}
 	return turns;
 }
-
 
 /** The transcript excerpt the model is asked to name. */
 export function buildTitleUserContent(turns: FirstTurnTexts): string {

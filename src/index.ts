@@ -48,9 +48,8 @@
  */
 import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createAutoTitleEntry, generateTitleWithModel, type AutoTitleDeps, type TitleGenerator } from "./auto-title";
+import { createAutoTitleEntry, type TitleGenerator } from "./auto-title";
 import { snapshotRequestBody, type ChatBody } from "./title-request";
-import { readAutoTitle, settingsPath, writeAutoTitle } from "./title-settings";
 import { resolveLlamaServers } from "./discovery";
 import { WorkingMessageDisplay } from "./progress";
 import { createProgressStreamSimple } from "./stream";
@@ -66,7 +65,7 @@ export interface EntryDeps {
 	isAutoTitleEnabled?: () => boolean;
 	/** Auto-title toggle write (default: this package's settings file). */
 	saveAutoTitleEnabled?: (enabled: boolean) => void;
-	/** Title model call (default: the loaded model, via pi's model registry). */
+	/** Title model call (default: one request to the provider's own endpoint). */
 	generateTitle?: TitleGenerator;
 	/** Agent dir for the settings file (default: pi's agent dir). */
 	agentDir?: () => string;
@@ -140,7 +139,15 @@ export function createEntry(deps: EntryDeps = {}) {
 			return event.payload;
 		});
 
+		// A new session must not replay the previous one's transcript, and a rewind
+		// or an edit must not replay a branch the user just left: both would title
+		// from the wrong conversation and evict the prefix the live branch depends on.
+		// The next `before_provider_request` refills the capture with the body pi is
+		// really sending, so clearing costs one capture and cannot starve a title.
 		pi.on("session_start", () => {
+			conversation = undefined;
+		});
+		pi.on("session_tree", () => {
 			conversation = undefined;
 		});
 
@@ -149,23 +156,18 @@ export function createEntry(deps: EntryDeps = {}) {
 		pi.on("before_agent_start", (_event, ctx) => display.attach(ctx));
 		pi.on("turn_start", (_event, ctx) => display.attach(ctx));
 
-		// Auto-title shares the resolved providerIds, so a session on a
-		// foreign provider is never touched. Storage defaults are wired here
-		// rather than inside the entry, so `createAutoTitleEntry` never writes
-		// to a real agent dir when a test injects its own toggle reader.
-		const agentDir = deps.agentDir ?? getAgentDir;
-		const autoTitleDeps: AutoTitleDeps = {
+		// Auto-title shares the resolved providerIds, so a session on a foreign
+		// provider is never touched. Reading and writing the toggle is its own
+		// module's job; this only passes the seams a test injects, and `agentDir`
+		// is the one that decides where the settings file lands.
+		createAutoTitleEntry({
 			providerIds: () => providerIds,
 			conversation: () => conversation,
-			isEnabled:
-				deps.isAutoTitleEnabled ?? (() => readAutoTitle(settingsPath(agentDir()))),
-			saveEnabled:
-				deps.saveAutoTitleEnabled ??
-				((value: boolean) => writeAutoTitle(settingsPath(agentDir()), value)),
-			generate: deps.generateTitle ?? generateTitleWithModel,
-		};
-		if (deps.agentDir) autoTitleDeps.agentDir = deps.agentDir;
-		createAutoTitleEntry(autoTitleDeps)(pi);
+			agentDir: deps.agentDir,
+			isEnabled: deps.isAutoTitleEnabled,
+			saveEnabled: deps.saveAutoTitleEnabled,
+			generate: deps.generateTitle,
+		})(pi);
 	};
 }
 

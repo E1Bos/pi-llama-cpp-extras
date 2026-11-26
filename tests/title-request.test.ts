@@ -103,6 +103,18 @@ describe("buildReplayBody", () => {
 		expect(body).not.toHaveProperty("max_completion_tokens");
 	});
 
+	it("defaults the budget field when the captured body carried neither", () => {
+		const noBudget = { ...CONVERSATION, max_completion_tokens: undefined };
+		delete noBudget.max_completion_tokens;
+		const body = buildReplayBody(noBudget);
+
+		// Sending no budget at all would leave the title request on the engine's own
+		// output limit, which is far too small for a thinking model to reach a label
+		// through, and would disagree with the fallback path, which always budgets.
+		expect(body.max_completion_tokens).toBe(TITLE_MAX_TOKENS);
+		expect(body).not.toHaveProperty("max_tokens");
+	});
+
 	it("keeps a stop sequence the agent already set", () => {
 		const body = buildReplayBody({ ...CONVERSATION, stop: ["</s>"] });
 		expect(body.stop).toEqual(["</s>"]);

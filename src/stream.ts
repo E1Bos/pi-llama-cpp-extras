@@ -12,7 +12,6 @@ import {
 	WorkingMessageDisplay,
 } from "./progress";
 
-
 /**
  * Build a `streamSimple` handler that drives pi's working message line
  * through the generation phases (prefill bar → throughput counter → default)

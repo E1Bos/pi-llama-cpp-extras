@@ -47,19 +47,15 @@ import {
 } from "./title-request";
 import {
 	cleanTitle,
+	clipText,
 	firstTurnTexts,
 	type FirstTurnTexts,
 	TITLE_MAX_LAUNCHES,
 	TITLE_TIMEOUT_MS,
 } from "./title";
 
-/** The part of Pi's model registry this module needs. */
-export interface TitleRegistry {
-	getApiKeyAndHeaders(model: Model<Api>): Promise<
-		| { ok: true; apiKey?: string; baseUrl?: string; headers?: Record<string, string | null> }
-		| { ok: false; error: string }
-	>;
-}
+/** Nothing to describe. The replay path needs no transcript, so it gets this. */
+const NO_TURNS: FirstTurnTexts = { prompt: "", answer: "" };
 
 export interface TitleRequest {
 	model: Model<Api>;
@@ -100,7 +96,7 @@ export interface AutoTitleDeps {
 	conversation?: () => ChatBody | undefined;
 	/** Toggle read, on every check, so editing the file needs no reload. */
 	isEnabled?: () => boolean;
-	/** Toggle write. Without it `/auto-title` only holds for this process. */
+	/** Toggle write (default: this package's settings file). */
 	saveEnabled?: (enabled: boolean) => void;
 	/** Model call (default: one HTTP request to the provider's own endpoint). */
 	generate?: TitleGenerator;
@@ -109,12 +105,10 @@ export interface AutoTitleDeps {
 }
 
 interface SessionState {
-	/** Bumped by every reset or cancel, so a late reply is recognised as stale. */
-	generation: number;
 	/** Requests started for this session, capped by TITLE_MAX_LAUNCHES. */
 	launches: number;
-	/** We have warned once; a broken server should not warn per turn. */
-	warned: boolean;
+	/** Failure kinds already reported; a broken server should not warn per turn. */
+	warnedAbout: Set<WarnKind>;
 	/** We set a name for this session; never act again. */
 	titled: boolean;
 	/** The name is or became somebody else's. */
@@ -124,19 +118,21 @@ interface SessionState {
 
 function freshState(): SessionState {
 	return {
-		generation: 0,
 		launches: 0,
-		warned: false,
+		warnedAbout: new Set<WarnKind>(),
 		titled: false,
 		manual: false,
 		inflight: undefined,
 	};
 }
 
-/** Keep notifications short enough to read in one line. */
-function clip(message: string): string {
-	return message.length > 200 ? `${message.slice(0, 199)}…` : message;
-}
+/**
+ * The kinds of trouble worth telling a user about. One notification per kind
+ * per session: a broken server must not warn every turn, but a first failure
+ * must not spend the session's only slot and silence a different, actionable
+ * one later.
+ */
+type WarnKind = "transcript" | "endpoint" | "empty-reply" | "request-failed";
 
 /**
  * Turn the registry's auth answer into an endpoint. A `null` header means the
@@ -152,25 +148,20 @@ function endpointFor(base: string, auth: { apiKey?: string; headers?: Record<str
 /** Build the factory. `deps` are injectable for tests. */
 export function createAutoTitleEntry(deps: AutoTitleDeps) {
 	const agentDir = deps.agentDir ?? getAgentDir;
-	const readEnabled = deps.isEnabled ?? (() => readAutoTitle(settingsPath(agentDir())));
-	const writeEnabled = deps.saveEnabled;
+	const isEnabled = deps.isEnabled ?? (() => readAutoTitle(settingsPath(agentDir())));
+	const saveEnabled =
+		deps.saveEnabled ?? ((value: boolean) => writeAutoTitle(settingsPath(agentDir()), value));
 	const generate = deps.generate ?? generateTitleWithModel;
 	const conversationOf = deps.conversation ?? (() => undefined);
 
-	// `/auto-title` with no place to persist still has to hold for the session.
-	let enabledOverride: boolean | undefined;
-	const isOn = (): boolean => enabledOverride ?? readEnabled();
-	const setOn = (value: boolean): void => {
-		if (writeEnabled) {
-			writeEnabled(value);
-			enabledOverride = undefined;
-		} else {
-			enabledOverride = value;
-		}
-	};
-
 	return (pi: ExtensionAPI) => {
 		let state = freshState();
+
+		// Not per-session data. A reply to a session we have already left has to be
+		// recognised as stale for as long as it lives, so this counter outlives every
+		// `freshState()` swap. It used to live inside `state`, which restarted it at 0
+		// and let a stale reply name, or warn inside, the session the user switched to.
+		let epoch = 0;
 
 		/**
 		 * Abandon the request in flight. `giveLaunchBack` returns it to the
@@ -178,7 +169,7 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 		 * deserves; a session switch or a manual rename is not a retry reason.
 		 */
 		const abortInflight = (giveLaunchBack: boolean): void => {
-			state.generation += 1;
+			epoch += 1;
 			const inflight = state.inflight;
 			if (!inflight) return;
 			state.inflight = undefined;
@@ -186,10 +177,10 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 			if (giveLaunchBack && state.launches > 0) state.launches -= 1;
 		};
 
-		const warn = (ctx: ExtensionContext, reason: string): void => {
-			if (state.warned) return;
-			state.warned = true;
-			ctx.ui?.notify(`auto-title: ${clip(reason)}. Use /auto-title off to stop trying.`, "warning");
+		const warn = (ctx: ExtensionContext, kind: WarnKind, reason: string): void => {
+			if (state.warnedAbout.has(kind)) return;
+			state.warnedAbout.add(kind);
+			ctx.ui?.notify(`auto-title: ${clipText(reason)}. Use /auto-title off to stop trying.`, "warning");
 		};
 
 		const llamaModel = (ctx: ExtensionContext): Model<Api> | undefined => {
@@ -202,7 +193,7 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 		event payload, so a resumed session gets the same treatment as a new one.
 		Used only by the fallback path; the replay path describes the session by
 		replaying what pi sent. */
-		const readTurns = (ctx: ExtensionContext): FirstTurnTexts => {
+		const readTurns = (ctx: ExtensionContext): FirstTurnTexts | undefined => {
 			try {
 				const branch = ctx.sessionManager.getBranch() as readonly unknown[];
 				const messages = branch
@@ -214,7 +205,8 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 					.filter((message) => message !== undefined);
 				return firstTurnTexts(messages);
 			} catch {
-				return { prompt: "", answer: "" };
+				// A branch shape we do not understand. `undefined` means "could not look",
+				// which is not the same answer as "looked, and there is nothing yet".
 			}
 		};
 
@@ -231,7 +223,7 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 
 		const runRequest = async (ctx: ExtensionContext, model: Model<Api>, turns: FirstTurnTexts) => {
 			const controller = new AbortController();
-			const generation = state.generation;
+			const epochAtLaunch = epoch;
 			let timedOut = false;
 			state.launches += 1;
 			state.inflight = controller;
@@ -243,7 +235,7 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 			try {
 				const endpoint = await resolveEndpoint(ctx, model);
 				if (!endpoint) {
-					warn(ctx, `no endpoint or credential for provider "${model.provider}"`);
+					warn(ctx, "endpoint", `no endpoint or credential for provider "${model.provider}"`);
 					return;
 				}
 				const title = await generate({
@@ -253,11 +245,13 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 					turns,
 					signal: controller.signal,
 				});
-				// Superseded by a cancel, which already returned the launch to the budget.
-				if (generation !== state.generation) return;
+				// Superseded by a cancel, which already returned the launch to the
+				// budget, or by a session switch, which moved `epoch` without touching
+				// the new `state`. Either way this reply belongs to another session.
+				if (epochAtLaunch !== epoch) return;
 				if (state.manual) return;
 				if (!title) {
-					warn(ctx, "the model did not return a usable title");
+					warn(ctx, "empty-reply", "the model did not return a usable title");
 					return;
 				}
 				// Re-read: the user may have named the session while we were asking.
@@ -268,13 +262,16 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 				state.titled = true;
 				pi.setSessionName(title);
 			} catch (error) {
-				if (generation !== state.generation) return;
+				if (epochAtLaunch !== epoch) return;
+				// Our own deadline is not necessarily the binding one: the request goes
+				// through Pi's global fetch and dispatcher, whose idle timeout can end it
+				// first and arrive here as a transport error instead.
 				const reason = timedOut
-					? `the title request timed out after ${Math.round(TITLE_TIMEOUT_MS / 1000)}s`
+					? `the title request timed out after ${Math.round(TITLE_TIMEOUT_MS / 1000)}s (a shorter HTTP idle timeout in pi's settings ends it sooner)`
 					: error instanceof Error
 						? error.message
 						: String(error);
-				warn(ctx, reason);
+				warn(ctx, "request-failed", reason);
 			} finally {
 				clearTimeout(timer);
 				if (state.inflight === controller) state.inflight = undefined;
@@ -285,7 +282,7 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 			if (state.titled || state.manual || state.inflight) return;
 			if (event.aborted) return;
 			if (state.launches >= TITLE_MAX_LAUNCHES) return;
-			if (!isOn()) return;
+			if (!isEnabled()) return;
 			if (!ctx.hasUI) return;
 			if (!ctx.isIdle()) return;
 			// An existing name is a manual one: Pi has no default title to overwrite.
@@ -295,7 +292,17 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 			}
 			const model = llamaModel(ctx);
 			if (!model) return;
+			// The replay path describes the session by replaying the body pi already
+			// sent, so it needs no transcript of its own; only the fallback reads one.
+			if (conversationOf()) {
+				void runRequest(ctx, model, NO_TURNS);
+				return;
+			}
 			const turns = readTurns(ctx);
+			if (!turns) {
+				warn(ctx, "transcript", "could not read the session transcript");
+				return;
+			}
 			if (!turns.prompt) return;
 			void runRequest(ctx, model, turns);
 		};
@@ -304,6 +311,8 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 		// a fork inherits the parent's name, which the existing-name check then
 		// leaves alone.
 		pi.on("session_start", () => {
+			// `abortInflight` moves `epoch` first, so a reply still owed by the session
+			// we are leaving is stale against the fresh `state` that follows.
 			abortInflight(false);
 			state = freshState();
 		});
@@ -330,15 +339,20 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 			async handler(args: string, ctx: ExtensionCommandContext) {
 				const arg = args.trim().toLowerCase();
 				if (arg === "on" || arg === "off") {
-					setOn(arg === "on");
+					saveEnabled(arg === "on");
 					if (arg === "off") abortInflight(true);
 					ctx.ui.notify(`Auto-title is ${arg}.`, "info");
+					// Turning it on mid-session: the command context carries the same
+					// hasUI/isIdle/model surface the event gates read, so a session that
+					// has already settled is titled now instead of on a next turn that
+					// may never come.
+					if (arg === "on") maybeTitle({ aborted: false }, ctx);
 					return;
 				}
 				if (arg === "" || arg === "status") {
 					const path = settingsPath(agentDir());
 					ctx.ui.notify(
-						`Auto-title is ${isOn() ? "on" : "off"} (${path}). Sessions you name yourself are never renamed.`,
+						`Auto-title is ${isEnabled() ? "on" : "off"} (${path}). Sessions you name yourself are never renamed.`,
 						"info",
 					);
 					return;

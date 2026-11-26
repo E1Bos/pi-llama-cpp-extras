@@ -35,10 +35,22 @@
  * server that needs an API key still gets one.
  */
 import type { FirstTurnTexts } from "./title";
-import { buildTitleUserContent, TITLE_INSTRUCTION, TITLE_MAX_TOKENS, TITLE_SYSTEM_PROMPT } from "./title";
+import {
+	buildTitleUserContent,
+	clipText,
+	TITLE_INSTRUCTION,
+	TITLE_MAX_TOKENS,
+	TITLE_SYSTEM_PROMPT,
+} from "./title";
 
-/** A provider request body, as pi passes it to `before_provider_request`. */
-export type ChatBody = Record<string, unknown>;
+/**
+ * A provider request body, as pi passes it to `before_provider_request`. The
+ * fields are open because every adapter carries its own, but `messages` is
+ * pinned by `isChatBody`, so replaying never re-checks the shape with a cast.
+ */
+export interface ChatBody extends Record<string, unknown> {
+	messages: unknown[];
+}
 
 /** Where to send the title request, and with which headers. */
 export interface TitleEndpoint {
@@ -49,20 +61,21 @@ export interface TitleEndpoint {
 /** Is `value` shaped like a chat request body we can safely replay? */
 export function isChatBody(value: unknown): value is ChatBody {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-	const messages = (value as ChatBody).messages;
+	const messages = (value as { messages?: unknown }).messages;
 	if (!Array.isArray(messages) || messages.length === 0) return false;
 	return messages.every((message) => typeof message === "object" && message !== null);
 }
 
 /**
- * Snapshot an agent request body for later replay. `messages` is copied so a
- * growing transcript cannot reach into the snapshot we take at turn end.
+ * Snapshot an agent request body for later replay. Only the `messages` array is
+ * copied: a transcript that grows afterwards cannot push an entry into the
+ * snapshot taken at turn end. The message objects stay shared, which is safe
+ * here because `before_provider_request` fires once Pi has finished building them,
+ * and nothing in the replay path mutates a message.
  */
 export function snapshotRequestBody(payload: unknown): ChatBody | undefined {
 	if (!isChatBody(payload)) return undefined;
-	const body: ChatBody = { ...payload };
-	if (Array.isArray(body.messages)) body.messages = [...(body.messages as unknown[])];
-	return body;
+	return { ...payload, messages: [...payload.messages] };
 }
 
 /**
@@ -85,12 +98,19 @@ export function snapshotRequestBody(payload: unknown): ChatBody | undefined {
  * turn of ours is what lets the next message rewind to it.
  */
 export function buildReplayBody(conversation: ChatBody): ChatBody {
-	const messages = [...(conversation.messages as unknown[]), { role: "user", content: TITLE_INSTRUCTION }];
-	const body: ChatBody = { ...conversation, messages, stream: false };
-	// Which budget field pi used depends on the adapter, so override whichever one
-	// the captured body carried rather than inventing a second one.
-	if ("max_completion_tokens" in conversation) body.max_completion_tokens = TITLE_MAX_TOKENS;
+	// A new array; the message objects it shares are never mutated.
+	const body: ChatBody = {
+		...conversation,
+		messages: [...conversation.messages, { role: "user", content: TITLE_INSTRUCTION }],
+		stream: false,
+	};
+	// Which budget field an adapter takes depends on the server, so follow the
+	// captured body's choice and default to the chat name when it carried neither.
+	// Omitting the field entirely would run the title request on the engine's own
+	// output limit, which on several OpenAI-compatible servers is a few dozen
+	// tokens: a thinking model spends those on reasoning and answers `null`.
 	if ("max_tokens" in conversation) body.max_tokens = TITLE_MAX_TOKENS;
+	else body.max_completion_tokens = TITLE_MAX_TOKENS;
 	if (!("stop" in conversation)) body.stop = ["\n"];
 	// Streaming-only field, meaningless once the reply is awaited in one piece.
 	delete body.stream_options;
@@ -139,7 +159,9 @@ export function replyText(payload: unknown): string {
  */
 export async function postChatCompletion(
 	endpoint: TitleEndpoint,
-	body: ChatBody,
+	// Sending is agnostic about the body's contents; `buildReplayBody` is the
+	// function that needs a captured conversation to continue.
+	body: Record<string, unknown>,
 	signal: AbortSignal,
 ): Promise<{ text: string; usage?: unknown }> {
 	const response = await fetch(endpoint.url, {
@@ -149,7 +171,7 @@ export async function postChatCompletion(
 		body: JSON.stringify(body),
 	});
 	if (!response.ok) {
-		const detail = (await response.text().catch(() => "")).slice(0, 300);
+		const detail = clipText((await response.text().catch(() => "")).trim(), 200);
 		throw new Error(`HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
 	}
 	const payload = (await response.json()) as { usage?: unknown };

@@ -20,7 +20,6 @@ import entry, { createEntry } from "../src/index";
 type FakeCtx = {
 	ui?: { setWorkingMessage?: (message?: string) => void; notify?: (message: string, type?: string) => void };
 	hasUI?: boolean;
-	mode?: string;
 	isIdle?: () => boolean;
 	model?: { provider: string } | undefined;
 	sessionManager?: { getBranch: () => unknown[] };
@@ -134,12 +133,12 @@ function makeContext(): TranscriptContext {
 }
 
 /**
- * A context the auto-title entry accepts: a main TUI session, an idle agent,
- * and a transcript with one user message.
+ * A context the auto-title entry accepts: a host that reports a UI (Pi does that
+ * for the TUI and for RPC hosts such as pi web), an idle agent, and a transcript
+ * with one user message.
  */
 function autoTitleCtx(provider: string, extraEntries: unknown[] = []): FakeCtx {
 	return {
-		mode: "tui",
 		hasUI: true,
 		isIdle: () => true,
 		model: { provider },
@@ -441,6 +440,41 @@ describe("extension entry", () => {
 		await flush();
 		expect(seen[1]).toBeUndefined();
 		expect(session.set).toEqual(["Rename sessions", "Rename sessions"]);
+	});
+
+	it("drops the captured body when the user rewinds the session tree", async () => {
+		const seen: Array<Record<string, unknown> | undefined> = [];
+		const { pi, emit, session } = makeFakePi();
+		createEntry({
+			projectSettings: () => null,
+			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
+			env: {},
+			isAutoTitleEnabled: () => true,
+			generateTitle: async (request) => {
+				seen.push(request.conversation);
+				return "Rename sessions";
+			},
+		})(pi);
+
+		await emit(
+			"before_provider_request",
+			{
+				type: "before_provider_request",
+				payload: { model: "qwen", messages: [{ role: "user", content: "a branch the user will leave" }], stream: true },
+			},
+			{ model: { provider: "local" } },
+		);
+
+		// A rewind leaves the branch that body belonged to. Replaying it would title
+		// from a conversation the user discarded, and evict the prefix the branch
+		// they moved to depends on.
+		await emit("session_tree", {}, autoTitleCtx("local", []));
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await flush();
+
+		expect(seen).toHaveLength(1);
+		expect(seen[0]).toBeUndefined();
+		expect(session.set).toEqual(["Rename sessions"]);
 	});
 
 	it("persists the toggle to the settings file when no storage is injected", async () => {

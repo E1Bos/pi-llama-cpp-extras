@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createAutoTitleEntry, type TitleGenerator, type TitleRequest } from "../src/auto-title";
+import {
+	createAutoTitleEntry,
+	generateTitleWithModel,
+	type TitleGenerator,
+	type TitleRequest,
+} from "../src/auto-title";
+import type { ChatBody } from "../src/title-request";
 import { TITLE_MAX_LAUNCHES, TITLE_TIMEOUT_MS } from "../src/title";
 
 // --- harness -----------------------------------------------------------------
@@ -17,9 +23,17 @@ interface HarnessOptions {
 	/** `sessionManager.getBranch()` entries. */
 	entries?: unknown[];
 	/** The captured agent request body the title request should continue. */
-	conversation?: Record<string, unknown>;
+	conversation?: ChatBody;
 	/** Whether the registry can produce an endpoint for the model. */
 	endpoint?: boolean;
+	/** Fail this many `sessionManager.getBranch()` calls, as an unreadable transcript would. */
+	branchErrorReads?: number;
+	/**
+	 * Credentials as the registry returns them. Omitting `baseUrl` makes
+	 * `resolveEndpoint` fall back to the model's own, and a `null` header value is
+	 * the credential store asking for that header to be dropped.
+	 */
+	auth?: { baseUrl?: string; apiKey?: string; headers?: Record<string, string | null> };
 	/** Model call (default: resolves `"Qwen3 setup"`). */
 	generate?: TitleGenerator;
 }
@@ -39,13 +53,16 @@ function makeHarness(options: HarnessOptions = {}) {
 	};
 
 	let sessionName = options.name;
+	let branchReads = 0;
 	const written: string[] = [];
 	const notices: Array<{ message: string; type?: string }> = [];
 	const handlers = new Map<string, AnyHandler[]>();
 	const commands = new Map<string, { description?: string; handler: (args: string, ctx: any) => Promise<void> }>();
 
+	// `hasUI` is the flag auto-title reads. Pi's mode string is deliberately absent:
+	// nothing consults it any more, and a fake that carried one would let a test
+	// appear to cover a host while asserting nothing.
 	const ctx = {
-		mode: "tui",
 		hasUI: true,
 		isIdle: () => true,
 		model: { id: "qwen3", provider: options.provider ?? "local", baseUrl: "http://127.0.0.1:9931/v1" },
@@ -53,10 +70,17 @@ function makeHarness(options: HarnessOptions = {}) {
 			getApiKeyAndHeaders: async () =>
 				options.endpoint === false
 					? { ok: false as const, error: "Provider is not configured" }
-					: { ok: true as const, apiKey: "sk-test", baseUrl: "http://127.0.0.1:9931/v1" },
+					: {
+							ok: true as const,
+							...(options.auth ?? { apiKey: "sk-test", baseUrl: "http://127.0.0.1:9931/v1" }),
+						},
 		},
 		sessionManager: {
-			getBranch: () => options.entries ?? DEFAULT_ENTRIES,
+			getBranch: () => {
+				branchReads += 1;
+				if (branchReads <= (options.branchErrorReads ?? 0)) throw new Error("unknown entry shape");
+				return options.entries ?? DEFAULT_ENTRIES;
+			},
 		},
 		ui: {
 			notify: (message: string, type?: string) => {
@@ -137,6 +161,7 @@ function deferred() {
 
 afterEach(() => {
 	vi.useRealTimers();
+	vi.unstubAllGlobals();
 });
 
 // --- tests -------------------------------------------------------------------
@@ -209,18 +234,11 @@ describe("auto-title", () => {
 		expect(h.calls).toEqual([]);
 	});
 
-	it("titles an RPC session, which is how pi web and other hosts run pi", async () => {
-		const h = makeHarness();
-		h.ctx.mode = "rpc";
-		await h.dispatch("agent_settled", {});
-		await h.flush();
-		expect(h.calls).toHaveLength(1);
-		expect(h.written).toEqual(["Qwen3 setup"]);
-	});
-
-	it("leaves scripted runs alone, and skips a busy agent", async () => {
+	it("leaves a host without a UI alone, and skips a busy agent", async () => {
+		// `hasUI` is the whole gate. Pi sets it for the TUI and for RPC hosts such as
+		// pi web, which the old `ctx.mode === "tui"` check left untitled, and not for
+		// `pi --print` or `--mode json`.
 		const scripted = makeHarness();
-		scripted.ctx.mode = "print";
 		scripted.ctx.hasUI = false;
 		await scripted.dispatch("agent_settled", {});
 		await scripted.flush();
@@ -365,6 +383,122 @@ describe("auto-title", () => {
 		expect(h.written).toEqual(["Qwen3 setup", "Qwen3 setup"]);
 	});
 
+	it("does not carry the previous session's reply into a new session", async () => {
+		const pending = deferred();
+		const h = makeHarness({ generate: () => pending.promise });
+
+		await h.dispatch("agent_settled", {});
+		expect(h.calls).toHaveLength(1);
+
+		// The user switches sessions while the title is on its way. A reply that had
+		// already come back belongs to the session being left, not the one landed in.
+		await h.dispatch("session_start", { reason: "resume" });
+		h.setName(undefined);
+		pending.resolve("Title From The Previous Session");
+		await h.flush();
+
+		expect(h.written).toEqual([]);
+		expect(h.sessionName).toBeUndefined();
+	});
+
+	it("does not warn in a new session about the previous session's failure", async () => {
+		const pending = deferred();
+		const h = makeHarness({ generate: () => pending.promise });
+
+		await h.dispatch("agent_settled", {});
+		await h.dispatch("session_start", { reason: "resume" });
+
+		pending.reject(new Error("socket hang up"));
+		await h.flush();
+
+		expect(h.notices.filter((n) => n.type === "warning")).toEqual([]);
+	});
+
+	it("sends the title request straight to the provider endpoint", async () => {
+		const requested: string[] = [];
+		vi.stubGlobal("fetch", async (url: string | URL) => {
+			requested.push(String(url));
+			return new Response(JSON.stringify({ choices: [{ message: { content: "Rename sessions" } }] }));
+		});
+
+		const h = makeHarness({ generate: generateTitleWithModel });
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+
+		// One request, to the provider's own chat endpoint. It must not go back
+		// through this package's provider overlay, which is what would put a title
+		// request on the working message line a real turn owns.
+		expect(requested).toEqual(["http://127.0.0.1:9931/v1/chat/completions"]);
+		expect(h.written).toEqual(["Rename sessions"]);
+	});
+
+	it("titles from the captured body even when the transcript reads empty", async () => {
+		const h = makeHarness({
+			conversation: { model: "qwen3", messages: [{ role: "user", content: "rename sessions" }] },
+			entries: [],
+		});
+
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+
+		// The replay path describes the session by itself, so an unreadable or empty
+		// branch must not hold it back.
+		expect(h.calls).toHaveLength(1);
+		expect(h.written).toEqual(["Qwen3 setup"]);
+	});
+
+	it("warns once when the transcript cannot be read at all", async () => {
+		const h = makeHarness({ branchErrorReads: 4 });
+		for (let i = 0; i < 4; i++) {
+			await h.dispatch("agent_settled", {});
+			await h.flush();
+		}
+
+		expect(h.calls).toEqual([]);
+		const warnings = h.notices.filter((n) => n.type === "warning");
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0].message).toContain("could not read the session transcript");
+	});
+
+	it("still reports a different failure after one kind has warned", async () => {
+		// The first settle cannot read the transcript; the second can, and the server
+		// is unreachable. The first warning must not spend the session's only slot,
+		// because the second one is the message a user can act on.
+		const h = makeHarness({
+			branchErrorReads: 1,
+			generate: async () => {
+				throw new Error("connect ECONNREFUSED 127.0.0.1:9931");
+			},
+		});
+
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toEqual([]);
+
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+
+		const warnings = h.notices.filter((n) => n.type === "warning").map((n) => n.message);
+		expect(warnings).toHaveLength(2);
+		expect(warnings[0]).toContain("could not read the session transcript");
+		expect(warnings[1]).toContain("ECONNREFUSED");
+	});
+
+	it("titles a session that already settled when the toggle comes back on", async () => {
+		const h = makeHarness({ enabled: false });
+
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toEqual([]);
+
+		// The user turns it on and expects a name now, not on some next turn.
+		await h.command("on");
+		await h.flush();
+
+		expect(h.calls).toHaveLength(1);
+		expect(h.written).toEqual(["Qwen3 setup"]);
+	});
+
 	it("stops titling when the toggle flips off, and resumes when it flips back on", async () => {
 		const h = makeHarness();
 
@@ -408,6 +542,30 @@ describe("auto-title", () => {
 		expect(h.calls[0].conversation).toEqual(conversation);
 		expect(h.calls[0].endpoint.url).toBe("http://127.0.0.1:9931/v1/chat/completions");
 		expect(h.calls[0].endpoint.headers.authorization).toBe("Bearer sk-test");
+	});
+
+	it("drops a header the credential store asks to remove", async () => {
+		const h = makeHarness({
+			auth: {
+				baseUrl: "http://127.0.0.1:9931/v1",
+				headers: { "x-api-key": null, authorization: "Bearer from-store" },
+			},
+		});
+
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+
+		// A `null` header means the store wants it gone, not sent with no value.
+		expect(h.calls[0].endpoint.headers).toEqual({ authorization: "Bearer from-store" });
+	});
+
+	it("falls back to the model's own base url when the registry gives none", async () => {
+		const h = makeHarness({ auth: { apiKey: "sk-test" } });
+
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+
+		expect(h.calls[0].endpoint.url).toBe("http://127.0.0.1:9931/v1/chat/completions");
 	});
 
 	it("warns when the provider has no endpoint or credential", async () => {
