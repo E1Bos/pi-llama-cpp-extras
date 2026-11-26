@@ -17,7 +17,9 @@ import {
  * through the generation phases (prefill bar → throughput counter → default)
  * using pi-ai's `onProviderStreamEvent` callback instead of byte-level SSE
  * tee-ing. The built-in openai-completions stream is reused; we only add
- * a chunk-level observer via `options.onProviderStreamEvent`.
+ * a chunk-level observer via `options.onProviderStreamEvent`, chained to
+ * any handler the caller passed so `provider_stream_event` extension
+ * events keep flowing to other listeners.
  *
  * Each call creates fresh trackers (state is per-request, so concurrent
  * requests don't interfere) and wires them to the shared display. The
@@ -52,35 +54,50 @@ export function createProgressStreamSimple(
 		};
 
 		const prefill = new PrefillProgressTracker(onPrefillUpdate);
+
+		// Observe one parsed chunk: prefill progress at the chunk root,
+		// then (once prefill is done) the choice delta.
+		const observeChunk = (chunk: unknown): void => {
+			if (!chunk || typeof chunk !== "object") return;
+			const c = chunk as Record<string, unknown>;
+
+			// prompt_progress comes from llama.cpp's SSE; it survives
+			// into the parsed chunk because the OpenAI SDK yields raw
+			// JSON objects — no field-stripping.
+			if (c.prompt_progress) {
+				prefill.feed(c.prompt_progress as NonNullable<typeof c.prompt_progress>);
+			}
+
+			// Prefill chunks also carry an empty choices array, so we
+			// can't distinguish them from real content/thinking chunks
+			// by the delta alone. Only start feeding the thinking
+			// tracker once prefill has finished.
+			if (!gateActive) return;
+
+			// choices[0].delta carries reasoning deltas for thinking-phase
+			// tracking and content deltas that signal the answer phase.
+			const choices = c.choices as Array<{ delta?: Record<string, unknown> }> | undefined;
+			const delta = choices?.[0]?.delta;
+			if (delta) {
+				working.feed(delta);
+			}
+		};
+
+		// Pi hands provider streams its own `onProviderStreamEvent` (the
+		// dispatcher for `provider_stream_event` extension events). The
+		// custom-provider contract requires honoring every options field we
+		// don't own, so chain to the caller's handler after observing —
+		// other extensions keep seeing every chunk.
+		const forwardTo = options?.onProviderStreamEvent;
+
 		const stream = openaiCompletionsStreamSimple(
 			model as Model<"openai-completions">,
 			context,
 			{
 				...options,
-				onProviderStreamEvent(chunk: unknown) {
-					if (!chunk || typeof chunk !== "object") return;
-					const c = chunk as Record<string, unknown>;
-
-					// prompt_progress comes from llama.cpp's SSE; it survives
-					// into the parsed chunk because the OpenAI SDK yields raw
-					// JSON objects — no field-stripping.
-					if (c.prompt_progress) {
-						prefill.feed(c.prompt_progress as NonNullable<typeof c.prompt_progress>);
-					}
-
-					// Prefill chunks also carry an empty choices array, so we
-					// can't distinguish them from real content/thinking chunks
-					// by the delta alone. Only start feeding the thinking
-					// tracker once prefill has finished.
-					if (!gateActive) return;
-
-					// choices[0].delta carries reasoning deltas for thinking-phase
-					// tracking and content deltas that signal the answer phase.
-					const choices = c.choices as Array<{ delta?: Record<string, unknown> }> | undefined;
-					const delta = choices?.[0]?.delta;
-					if (delta) {
-						working.feed(delta);
-					}
+				onProviderStreamEvent(chunk: unknown, chunkModel: Model<Api>) {
+					observeChunk(chunk);
+					return forwardTo?.(chunk, chunkModel);
 				},
 			},
 		);

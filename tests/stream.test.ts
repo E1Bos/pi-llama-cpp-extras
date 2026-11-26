@@ -43,14 +43,24 @@ function makeContext(): TranscriptContext {
 }
 
 vi.mock("@earendil-works/pi-ai/compat", () => ({
-	streamSimple: vi.fn((model: unknown, context: unknown, options: { onProviderStreamEvent?: (chunk: unknown) => void }) => {
-		const onEvent = options?.onProviderStreamEvent;
-		if (onEvent) {
-			onEvent({ prompt_progress: { total: 1000, processed: 500, time_ms: 500 } });
-			onEvent({ choices: [{ delta: { content: "Hello world" } }] });
-		}
-		return { result: () => Promise.resolve({ content: [{ type: "text", text: "Hello world" }], stopReason: "stop" }) };
-	}),
+	streamSimple: vi.fn(
+		(
+			model: unknown,
+			context: unknown,
+			options: { onProviderStreamEvent?: (chunk: unknown, model: unknown) => void },
+		) => {
+			const onEvent = options?.onProviderStreamEvent;
+			if (onEvent) {
+				onEvent({ prompt_progress: { total: 1000, processed: 500, time_ms: 500 } }, model);
+				onEvent({ prompt_progress: { total: 1000, processed: 1000, time_ms: 900 } }, model);
+				onEvent({ choices: [{ delta: { content: "Hello world" } }] }, model);
+			}
+			return {
+				result: () =>
+					Promise.resolve({ content: [{ type: "text", text: "Hello world" }], stopReason: "stop" }),
+			};
+		},
+	),
 }));
 
 describe("createProgressStreamSimple", () => {
@@ -113,5 +123,37 @@ describe("createProgressStreamSimple", () => {
 		const stream = streamSimple(makeModel(), makeContext());
 		const result = await stream.result();
 		expect(result.content).toEqual([{ type: "text", text: "Hello world" }]);
+	});
+
+	it("chains to a caller-provided onProviderStreamEvent while still driving progress", async () => {
+		// Pi passes its own handler (the provider_stream_event dispatcher);
+		// ours must observe the chunk AND forward it, not replace it.
+		const seen: Array<unknown> = [];
+		const display = new WorkingMessageDisplay();
+		const workingMessages: Array<string | undefined> = [];
+		display.attach({
+			ui: { setWorkingMessage: (message) => workingMessages.push(message) },
+			hasUI: true,
+		});
+
+		const streamSimple = createProgressStreamSimple(display);
+		const stream = streamSimple(makeModel(), makeContext(), {
+			onProviderStreamEvent: (data: unknown) => {
+				seen.push(data);
+			},
+		});
+		await stream.result();
+
+		// Every chunk forwarded to the caller's handler, in order.
+		expect(seen).toHaveLength(3);
+		expect(seen[0]).toMatchObject({ prompt_progress: { total: 1000, processed: 500 } });
+		expect(seen[1]).toMatchObject({ prompt_progress: { total: 1000, processed: 1000 } });
+		expect(seen[2]).toMatchObject({ choices: [{ delta: { content: "Hello world" } }] });
+
+		// And our trackers still ran: prefill bar rendered, then cleared.
+		expect(workingMessages.some((m) => typeof m === "string" && m.startsWith("Prefilling..."))).toBe(
+			true,
+		);
+		expect(workingMessages.at(-1)).toBeUndefined();
 	});
 });
