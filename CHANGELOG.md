@@ -13,8 +13,9 @@ updating this package. The heading version must match `version` in `package.json
   session with it. `/auto-title on|off|status` switches it and prints the settings file, which lives
   at `<agent-dir>/extensions/pi-llama-cpp-extras.json`. On by default, so installing this package
   adds one request per new session, and only for sessions on a llama.cpp server this package
-  resolved. Sessions you named yourself are never renamed, and a rename that lands mid-request
-  still wins.
+  resolved. It covers the TUI and RPC hosts such as pi web, and leaves scripted `--print` and
+  `--mode json` runs alone. Sessions you named yourself are never renamed, and a rename that lands
+  mid-request still wins.
 
   The title request replays the request body Pi just sent and appends one turn asking for a title,
   instead of opening a new conversation. Local engines reuse KV by longest common prefix, so a

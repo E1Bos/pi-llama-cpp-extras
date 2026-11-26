@@ -209,13 +209,22 @@ describe("auto-title", () => {
 		expect(h.calls).toEqual([]);
 	});
 
-	it("only runs in a main TUI session with an idle agent", async () => {
-		const headless = makeHarness();
-		await headless.dispatch("session_start");
-		headless.ctx.mode = "rpc";
-		await headless.dispatch("agent_settled", {});
-		await headless.flush();
-		expect(headless.calls).toEqual([]);
+	it("titles an RPC session, which is how pi web and other hosts run pi", async () => {
+		const h = makeHarness();
+		h.ctx.mode = "rpc";
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toHaveLength(1);
+		expect(h.written).toEqual(["Qwen3 setup"]);
+	});
+
+	it("leaves scripted runs alone, and skips a busy agent", async () => {
+		const scripted = makeHarness();
+		scripted.ctx.mode = "print";
+		scripted.ctx.hasUI = false;
+		await scripted.dispatch("agent_settled", {});
+		await scripted.flush();
+		expect(scripted.calls).toEqual([]);
 
 		const busy = makeHarness();
 		busy.ctx.isIdle = () => false;

@@ -23,6 +23,8 @@ No configuration needed. The display appears automatically on any request sent t
 
 A session with no name is listed by its first prompt, which is how "Chat" and "Debug this" end up as session names. After the first turn settles, this package asks the model the session already uses for a short label and names the session with it.
 
+It runs in the TUI and in RPC hosts such as pi web. Scripted runs (`pi --print`, `--mode json`) are left alone: their sessions are usually throwaway, and naming them spends the same GPU time as naming something you are looking at.
+
 `/auto-title status` shows the current state and the settings file. `/auto-title on` and `/auto-title off` switch it. On is the default, so installing this package does add a small request after your first turn; `off` means it never touches session titles and never asks.
 
 - **It keeps your prompt cache.** The request continues the conversation the server is already holding, so it prefills a few dozen tokens and your next message keeps its cache. A title request written as its own small prompt looks harmless and is not: it wipes the prefix, and the next message re-evaluates the whole session. Measured on a local engine, the same follow-up message cost 1601 of 1601 tokens with a separate title prompt and 88 of 1130 with this one.

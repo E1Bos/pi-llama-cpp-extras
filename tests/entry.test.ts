@@ -140,6 +140,7 @@ function makeContext(): TranscriptContext {
 function autoTitleCtx(provider: string, extraEntries: unknown[] = []): FakeCtx {
 	return {
 		mode: "tui",
+		hasUI: true,
 		isIdle: () => true,
 		model: { provider },
 		sessionManager: {

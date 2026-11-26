@@ -6,10 +6,15 @@
  * how "Chat" and "Debug this" end up as session titles. This module asks the
  * model that is already loaded for a short label and sets it once.
  *
- * Gates, in order: toggled on, main TUI session, agent idle, the session has no
- * name yet, we have not already titled or been beaten to it, and the current
- * model belongs to one of the llama.cpp providers this package resolved. The
- * request itself is assembled and sent in `title-request.ts`.
+ * Gates, in order: toggled on, a session with a UI we can report through (TUI
+ * or an RPC host such as pi web), agent idle, the session has no name yet, we
+ * have not already titled or been beaten to it, and the current model belongs
+ * to one of the llama.cpp providers this package resolved. The request itself is
+ * assembled and sent in `title-request.ts`.
+ *
+ * Scripted runs (`pi --print`, `--mode json`) are left alone. They are usually
+ * non-interactive, their sessions are often throwaway, and naming them spends
+ * the same GPU time as titling something a person is looking at.
  *
  * Timing matters on a local server. pi-session-rename triggers on `input`,
  * before the turn runs, which is free on a hosted API but costs the user a
@@ -281,7 +286,7 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 			if (event.aborted) return;
 			if (state.launches >= TITLE_MAX_LAUNCHES) return;
 			if (!isOn()) return;
-			if (ctx.mode !== "tui") return;
+			if (!ctx.hasUI) return;
 			if (!ctx.isIdle()) return;
 			// An existing name is a manual one: Pi has no default title to overwrite.
 			if (pi.getSessionName() !== undefined) {
