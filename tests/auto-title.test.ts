@@ -16,6 +16,10 @@ interface HarnessOptions {
 	enabled?: boolean;
 	/** `sessionManager.getBranch()` entries. */
 	entries?: unknown[];
+	/** The captured agent request body the title request should continue. */
+	conversation?: Record<string, unknown>;
+	/** Whether the registry can produce an endpoint for the model. */
+	endpoint?: boolean;
 	/** Model call (default: resolves `"Qwen3 setup"`). */
 	generate?: TitleGenerator;
 }
@@ -44,8 +48,13 @@ function makeHarness(options: HarnessOptions = {}) {
 		mode: "tui",
 		hasUI: true,
 		isIdle: () => true,
-		model: { id: "qwen3", provider: options.provider ?? "local" },
-		modelRegistry: { streamSimple: vi.fn() },
+		model: { id: "qwen3", provider: options.provider ?? "local", baseUrl: "http://127.0.0.1:9931/v1" },
+		modelRegistry: {
+			getApiKeyAndHeaders: async () =>
+				options.endpoint === false
+					? { ok: false as const, error: "Provider is not configured" }
+					: { ok: true as const, apiKey: "sk-test", baseUrl: "http://127.0.0.1:9931/v1" },
+		},
 		sessionManager: {
 			getBranch: () => options.entries ?? DEFAULT_ENTRIES,
 		},
@@ -76,6 +85,7 @@ function makeHarness(options: HarnessOptions = {}) {
 	const saved: boolean[] = [];
 	createAutoTitleEntry({
 		providerIds: () => new Set(["local", "llama-server=http://127.0.0.1:9931"]),
+		conversation: () => options.conversation,
 		isEnabled: () => enabled,
 		saveEnabled: (value) => {
 			saved.push(value);
@@ -364,6 +374,43 @@ describe("auto-title", () => {
 		await h.flush();
 		expect(h.calls).toHaveLength(1);
 		expect(h.written).toEqual(["Qwen3 setup"]);
+	});
+
+	it("continues the captured conversation, on the provider's own endpoint", async () => {
+		const conversation = {
+			model: "qwen3",
+			messages: [
+				{ role: "system", content: "pi" },
+				{ role: "user", content: "rename sessions" },
+			],
+			tools: [],
+		};
+		const h = makeHarness({
+			conversation,
+			entries: [
+				...DEFAULT_ENTRIES,
+				{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "Final answer here." }] } },
+			],
+		});
+
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+
+		expect(h.calls[0].conversation).toEqual(conversation);
+		expect(h.calls[0].endpoint.url).toBe("http://127.0.0.1:9931/v1/chat/completions");
+		expect(h.calls[0].endpoint.headers.authorization).toBe("Bearer sk-test");
+	});
+
+	it("warns when the provider has no endpoint or credential", async () => {
+		const h = makeHarness({ endpoint: false });
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+
+		expect(h.calls).toEqual([]);
+		expect(h.written).toEqual([]);
+		const warnings = h.notices.filter((n) => n.type === "warning");
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0].message).toContain("no endpoint or credential");
 	});
 
 	it("answers /auto-title status and rejects an unknown argument", async () => {

@@ -49,6 +49,7 @@
 import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createAutoTitleEntry, generateTitleWithModel, type AutoTitleDeps, type TitleGenerator } from "./auto-title";
+import { snapshotRequestBody, type ChatBody } from "./title-request";
 import { readAutoTitle, settingsPath, writeAutoTitle } from "./title-settings";
 import { resolveLlamaServers } from "./discovery";
 import { WorkingMessageDisplay } from "./progress";
@@ -108,20 +109,39 @@ export function createEntry(deps: EntryDeps = {}) {
 			});
 		}
 
+		// The title request continues the session's own conversation, so it needs
+		// the body the agent actually sent. Pi hands that body to extensions here.
+		// Only bodies for our own providers are kept, so no other provider's
+		// transcript sits in memory, and the snapshot is cleared when the session
+		// changes: replaying a previous session's conversation into a new one
+		// would both leak and mis-title.
+		let conversation: ChatBody | undefined;
+
 		// llama.cpp only emits `prompt_progress` when the request asks for
 		// it, so scope `return_progress: true` to the resolved providerIds.
 		// Other providers' payloads pass through unchanged. Pi chains the
 		// handlers: each one receives the previous handler's returned
 		// payload, so this edit composes with pi-llama-cpp's own
 		// thinking-budget edits (verified against pi 1.5.0).
+		//
+		// A later extension's edit lands after ours, so the snapshot can be the
+		// pre-edit body. That is fine for a replay: the edits extensions make here
+		// are sampling budgets, and the cached prefix depends on the messages and
+		// tools, which are what we copy.
 		pi.on("before_provider_request", (event, ctx) => {
 			// `ctx.model` is the model the request is about to use; for
 			// llama.cpp models its provider is one of the resolved ids.
 			const provider = ctx.model?.provider;
 			if (provider && providerIds.has(provider)) {
+				const snapshot = snapshotRequestBody(event.payload);
+				if (snapshot) conversation = snapshot;
 				return { ...(event.payload as Record<string, unknown>), return_progress: true };
 			}
 			return event.payload;
+		});
+
+		pi.on("session_start", () => {
+			conversation = undefined;
 		});
 
 		// Attach on events that carry the UI context, so the working message
@@ -136,6 +156,7 @@ export function createEntry(deps: EntryDeps = {}) {
 		const agentDir = deps.agentDir ?? getAgentDir;
 		const autoTitleDeps: AutoTitleDeps = {
 			providerIds: () => providerIds,
+			conversation: () => conversation,
 			isEnabled:
 				deps.isAutoTitleEnabled ?? (() => readAutoTitle(settingsPath(agentDir()))),
 			saveEnabled:

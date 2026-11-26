@@ -24,7 +24,7 @@ type FakeCtx = {
 	isIdle?: () => boolean;
 	model?: { provider: string } | undefined;
 	sessionManager?: { getBranch: () => unknown[] };
-	modelRegistry?: { streamSimple: (model: unknown, context: unknown, options?: unknown) => unknown };
+	modelRegistry?: { getApiKeyAndHeaders: (model: unknown) => Promise<unknown> };
 };
 type EventHandler = (event: unknown, ctx: FakeCtx) => unknown;
 
@@ -65,7 +65,16 @@ function makeFakePi() {
 		handlers,
 		commands,
 		emit,
-		session: { get name() { return sessionName; }, set },
+		session: {
+			get name() {
+				return sessionName;
+			},
+			/** Rename behind the extension, the way `/name` would. */
+			setName(name: string | undefined) {
+				sessionName = name;
+			},
+			set,
+		},
 	};
 }
 
@@ -140,9 +149,7 @@ function autoTitleCtx(provider: string, extraEntries: unknown[] = []): FakeCtx {
 			],
 		},
 		modelRegistry: {
-			streamSimple: () => ({
-				result: () => Promise.resolve({ stopReason: "stop", content: [] }),
-			}),
+			getApiKeyAndHeaders: async () => ({ ok: true, baseUrl: "http://127.0.0.1:9931/v1", apiKey: "sk-test" }),
 		},
 		ui: { notify: () => {} },
 	};
@@ -387,6 +394,52 @@ describe("extension entry", () => {
 		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
 		await flush();
 		expect(session.set).toEqual([]);
+	});
+
+	it("replays the agent's own request body, and drops it when the session changes", async () => {
+		const seen: Array<Record<string, unknown> | undefined> = [];
+		const { pi, emit, session } = makeFakePi();
+		createEntry({
+			projectSettings: () => null,
+			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
+			env: {},
+			isAutoTitleEnabled: () => true,
+			generateTitle: async (request) => {
+				seen.push(request.conversation);
+				return "Rename sessions";
+			},
+		})(pi);
+
+		const captured = await emit(
+			"before_provider_request",
+			{
+				type: "before_provider_request",
+				payload: {
+					model: "qwen",
+					messages: [
+						{ role: "system", content: "pi" },
+						{ role: "user", content: "rename sessions" },
+					],
+					stream: true,
+				},
+			},
+			{ model: { provider: "local" } },
+		);
+		// The same handler still scopes `return_progress`.
+		expect(captured).toMatchObject({ return_progress: true });
+
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await flush();
+		expect(seen[0]).toMatchObject({ model: "qwen" });
+		expect((seen[0] as { messages: unknown[] }).messages).toHaveLength(2);
+
+		// `/new`: fresh session, and no replay of the previous one's transcript.
+		await emit("session_start", { reason: "new" }, autoTitleCtx("local", []));
+		session.setName(undefined);
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await flush();
+		expect(seen[1]).toBeUndefined();
+		expect(session.set).toEqual(["Rename sessions", "Rename sessions"]);
 	});
 
 	it("persists the toggle to the settings file when no storage is injected", async () => {

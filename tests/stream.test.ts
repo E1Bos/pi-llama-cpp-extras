@@ -2,7 +2,6 @@ import { describe, it, expect, vi } from "vitest";
 import type { Model as PiModel, TranscriptContext } from "@earendil-works/pi-ai";
 import { createProgressStreamSimple } from "../src/stream";
 import { WorkingMessageDisplay } from "../src/progress";
-import { BACKGROUND_REQUEST_KEY, markBackgroundRequest } from "../src/background-request";
 
 function makeModel(): PiModel<"openai-completions"> {
 	return {
@@ -28,10 +27,7 @@ function makeContext(): TranscriptContext {
 // Parsed provider chunks replayed to onProviderStreamEvent, set per test.
 // The mock mirrors pi-ai: the callback fires once per chunk with (chunk,
 // model) before the chunk is processed, then the stream resolves.
-const mockStream = vi.hoisted(() => ({
-	chunks: [] as Array<Record<string, unknown>>,
-	calls: [] as Array<Record<string, unknown> | undefined>,
-}));
+const mockStream = vi.hoisted(() => ({ chunks: [] as Array<Record<string, unknown>> }));
 
 vi.mock("@earendil-works/pi-ai/compat", () => ({
 	streamSimple: vi.fn(
@@ -40,7 +36,6 @@ vi.mock("@earendil-works/pi-ai/compat", () => ({
 			context: unknown,
 			options: { onProviderStreamEvent?: (chunk: unknown, model: unknown) => void },
 		) => {
-			mockStream.calls.push(options);
 			for (const chunk of mockStream.chunks) {
 				options?.onProviderStreamEvent?.(chunk, model);
 			}
@@ -139,44 +134,6 @@ describe("createProgressStreamSimple", () => {
 		const stream = createProgressStreamSimple(display)(makeModel(), makeContext());
 		const result = await stream.result();
 		expect(result.content).toEqual([{ type: "text", text: "Hello world" }]);
-	});
-
-	it("leaves the working message alone for a marked background request", async () => {
-		// Ticket 02: this package's own title request reaches the same overlay.
-		// It must not draw on the user's working message line, and our marker
-		// must not leak into the request pi-ai builds.
-		mockStream.chunks = PREFILL_SEQUENCE;
-		mockStream.calls = [];
-		const { display, workingMessages } = attachDisplay();
-
-		const stream = createProgressStreamSimple(display)(
-			makeModel(),
-			makeContext(),
-			markBackgroundRequest({ apiKey: "sk-test" }),
-		);
-		const result = await stream.result();
-
-		// The reply still comes back; only the display was skipped.
-		expect(result.stopReason).toBe("stop");
-		expect(workingMessages).toEqual([]);
-
-		const forwarded = mockStream.calls.at(-1)!;
-		expect(forwarded).not.toHaveProperty(BACKGROUND_REQUEST_KEY);
-		expect(forwarded).toMatchObject({ apiKey: "sk-test" });
-	});
-
-	it("still tracks progress for an unmarked request that follows a background one", async () => {
-		mockStream.chunks = PREFILL_SEQUENCE;
-		const { display, workingMessages } = attachDisplay();
-		const overlay = createProgressStreamSimple(display);
-
-		await overlay(makeModel(), makeContext(), markBackgroundRequest({ apiKey: "sk-test" })).result();
-		await overlay(makeModel(), makeContext(), { apiKey: "sk-test" }).result();
-
-		expect(
-			workingMessages.some((m) => typeof m === "string" && m.startsWith("Prefilling...")),
-		).toBe(true);
-		expect(workingMessages.at(-1)).toBeUndefined();
 	});
 
 	it("chains to a caller-provided onProviderStreamEvent while still driving progress", async () => {

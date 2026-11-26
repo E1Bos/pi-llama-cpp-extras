@@ -12,9 +12,16 @@ updating this package. The heading version must match `version` in `package.json
   turn settles this package asks the model the session already uses for a short label and names the
   session with it. `/auto-title on|off|status` switches it and prints the settings file, which lives
   at `<agent-dir>/extensions/pi-llama-cpp-extras.json`. On by default, so installing this package
-  adds one small request per new session, and only for sessions on a llama.cpp server this package
-  resolved. Sessions you named yourself are never renamed, a rename that lands mid-request still
-  wins, and the title request never writes to the progress line.
+  adds one request per new session, and only for sessions on a llama.cpp server this package
+  resolved. Sessions you named yourself are never renamed, and a rename that lands mid-request
+  still wins.
+
+  The title request replays the request body Pi just sent and appends one turn asking for a title,
+  instead of opening a new conversation. Local engines reuse KV by longest common prefix, so a
+  separate title prompt would evict the session and make the user's next message re-prefill it in
+  full; replaying keeps both on the cached prefix. Measured on a local engine: 61 tokens prefilled
+  for the title and 88 of 1130 for the next message, against a full re-prefill with the separate
+  prompt.
 
 ### Changed
 
