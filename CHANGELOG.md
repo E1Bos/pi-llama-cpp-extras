@@ -4,7 +4,7 @@ Notable changes are recorded here. Headings use Pi's changelog format (`## [vers
 shows the new entries under **Extension Updates** the first time a user launches it after
 updating this package. The heading version must match `version` in `package.json`.
 
-## [1.2.0] - Unreleased
+## [1.3.0] - Unreleased
 
 ### Added
 
@@ -26,6 +26,9 @@ updating this package. The heading version must match `version` in `package.json
 
 ### Changed
 
+- Renamed the exported entry factory `createProgressEntry` to `createEntry` (its deps type is
+  `EntryDeps`), since one factory now wires both extras onto one provider set. Only affects code
+  that imported the factory by name; `pi install` is unchanged.
 - Replaced byte-level SSE tee with `onProviderStreamEvent` chunk observer. The progress display
   now reads parsed chunks directly from pi-ai's event callback — the custom fetch wrapper, the
   ReadableStream tee, and the raw SSE line-buffering are gone; underlying code is ~200 lines

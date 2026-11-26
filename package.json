@@ -1,12 +1,14 @@
 {
   "name": "pi-llama-cpp-extras",
   "version": "1.2.0",
-  "description": "Optional extras for pi-llama-cpp: live progress display for llama.cpp requests",
+  "description": "Optional extras for pi-llama-cpp: live request progress on the working line, and automatic session titles",
   "keywords": [
     "pi",
     "pi-package",
     "pi-extension",
-    "llama-cpp"
+    "llama-cpp",
+    "session-title",
+    "progress"
   ],
   "license": "MIT",
   "repository": {
