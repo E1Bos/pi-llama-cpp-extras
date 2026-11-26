@@ -204,7 +204,7 @@ export class PrefillProgressTracker {
  * through a callback, so it can be tested without a UI. The clock is injected
  * for testability.
  */
-export class ThinkingProgressTracker {
+export class WorkingProgressTracker {
 	private static readonly CHARS_PER_TOKEN = 4;
 	private static readonly REASONING_FIELDS = ["reasoning_content", "reasoning", "reasoning_text"] as const;
 
@@ -259,7 +259,7 @@ export class ThinkingProgressTracker {
 		// non-empty reasoning field (same priority as pi-ai) to avoid double-
 		// counting when a provider emits both `reasoning_content` and `reasoning`.
 		let reasoning: string | null = null;
-		for (const field of ThinkingProgressTracker.REASONING_FIELDS) {
+		for (const field of WorkingProgressTracker.REASONING_FIELDS) {
 			const value = delta[field];
 			if (typeof value === "string" && value.length > 0) {
 				reasoning = value;
@@ -279,7 +279,7 @@ export class ThinkingProgressTracker {
 
 	private render(): string {
 		if (this.toolCallActive) return "Working...";
-		const est = Math.round(this.thinkingChars / ThinkingProgressTracker.CHARS_PER_TOKEN);
+		const est = Math.round(this.thinkingChars / WorkingProgressTracker.CHARS_PER_TOKEN);
 		const elapsedSec = this.thinkingStartedAt !== null ? (this.now() - this.thinkingStartedAt) / 1000 : 0;
 		return `Working... ~${formatTokenCount(est)} tok · ${formatDuration(elapsedSec)}`;
 	}

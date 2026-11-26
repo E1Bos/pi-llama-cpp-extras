@@ -8,13 +8,13 @@ import type {
 } from "@earendil-works/pi-ai";
 import {
 	PrefillProgressTracker,
-	ThinkingProgressTracker,
+	WorkingProgressTracker,
 	WorkingMessageDisplay,
 } from "./progress";
 
 /**
  * Build a `streamSimple` handler that drives pi's working message line
- * through the generation phases (prefill bar → thinking counter → default)
+ * through the generation phases (prefill bar → throughput counter → default)
  * using pi-ai's `onProviderStreamEvent` callback instead of byte-level SSE
  * tee-ing. The built-in openai-completions stream is reused; we only add
  * a chunk-level observer via `options.onProviderStreamEvent`.
@@ -36,17 +36,17 @@ export function createProgressStreamSimple(
 	options?: SimpleStreamOptions,
 ) => AssistantMessageEventStream {
 	return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
-		const thinking = new ThinkingProgressTracker((message) => display.set(message));
+		const working = new WorkingProgressTracker((message) => display.set(message));
 		display.start();
 
 		let prefillDone = false;
-		let thinkingActive = false; // gate: start feeding thinking tracker only after prefill finishes
+		let gateActive = false; // gate: start feeding generator tracker only after prefill finishes
 
 		// Flip the thinking gate when prefill completes (null signal).
 		const onPrefillUpdate = (message: string | null) => {
 			if (!prefillDone && message === null) {
 				prefillDone = true;
-				thinkingActive = true;
+				gateActive = true;
 			}
 			display.set(message);
 		};
@@ -72,14 +72,14 @@ export function createProgressStreamSimple(
 					// can't distinguish them from real content/thinking chunks
 					// by the delta alone. Only start feeding the thinking
 					// tracker once prefill has finished.
-					if (!thinkingActive) return;
+					if (!gateActive) return;
 
 					// choices[0].delta carries reasoning deltas for thinking-phase
 					// tracking and content deltas that signal the answer phase.
 					const choices = c.choices as Array<{ delta?: Record<string, unknown> }> | undefined;
 					const delta = choices?.[0]?.delta;
 					if (delta) {
-						thinking.feed(delta);
+						working.feed(delta);
 					}
 				},
 			},
@@ -87,7 +87,7 @@ export function createProgressStreamSimple(
 
 		void stream.result().then(() => {
 			prefill.finish();
-			thinking.finish();
+			working.finish();
 			display.finish();
 		});
 

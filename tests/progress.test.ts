@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
 	PrefillProgressTracker,
-	ThinkingProgressTracker,
+	WorkingProgressTracker,
 } from "../src/progress";
 
 const FILL = "█";

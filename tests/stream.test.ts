@@ -54,9 +54,9 @@ vi.mock("@earendil-works/pi-ai/compat", () => ({
 }));
 
 describe("createProgressStreamSimple", () => {
-	it("activates thinking tracker only after prefill completes", async () => {
+	it("activates generator tracker only after prefill completes", async () => {
 		// This test verifies that reasoning deltas arriving during prefill
-		// (when prompt_progress is also present) don't corrupt the thinking phase.
+		// (when prompt_progress is also present) don't corrupt the generation phase.
 		const display = new WorkingMessageDisplay();
 		const workingMessages: Array<string | undefined> = [];
 		display.attach({
@@ -77,7 +77,7 @@ describe("createProgressStreamSimple", () => {
 			(m) => typeof m === "string" && m.startsWith("Working...") && !m.includes("Prefilling"),
 		);
 		expect(prefillIdx).toBeGreaterThanOrEqual(0);
-		// If we have a thinking phase, it must come AFTER prefill is done.
+		// If we have a generation phase, it must come AFTER prefill is done.
 		if (thinkingIdx >= 0) expect(thinkingIdx).toBeGreaterThan(prefillIdx);
 	});
 
