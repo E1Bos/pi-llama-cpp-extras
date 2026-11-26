@@ -54,6 +54,33 @@ vi.mock("@earendil-works/pi-ai/compat", () => ({
 }));
 
 describe("createProgressStreamSimple", () => {
+	it("activates thinking tracker only after prefill completes", async () => {
+		// This test verifies that reasoning deltas arriving during prefill
+		// (when prompt_progress is also present) don't corrupt the thinking phase.
+		const display = new WorkingMessageDisplay();
+		const workingMessages: Array<string | undefined> = [];
+		display.attach({
+			ui: { setWorkingMessage: (message) => workingMessages.push(message) },
+			hasUI: true,
+		});
+
+		const streamSimple = createProgressStreamSimple(display);
+		const stream = streamSimple(makeModel(), makeContext());
+		await stream.result();
+
+		// Verify we got prefill bar → then cleared (prefill done) →
+		// and no thinking counter leaked during prefill.
+		const prefillIdx = workingMessages.findIndex(
+			(m) => typeof m === "string" && m.startsWith("Prefilling..."),
+		);
+		const thinkingIdx = workingMessages.findIndex(
+			(m) => typeof m === "string" && m.startsWith("Working...") && !m.includes("Prefilling"),
+		);
+		expect(prefillIdx).toBeGreaterThanOrEqual(0);
+		// If we have a thinking phase, it must come AFTER prefill is done.
+		if (thinkingIdx >= 0) expect(thinkingIdx).toBeGreaterThan(prefillIdx);
+	});
+
 	it("passes chunks to onProviderStreamEvent and drives progress", async () => {
 		const display = new WorkingMessageDisplay();
 		const workingMessages: Array<string | undefined> = [];

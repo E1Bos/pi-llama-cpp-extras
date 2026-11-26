@@ -36,14 +36,22 @@ export function createProgressStreamSimple(
 	options?: SimpleStreamOptions,
 ) => AssistantMessageEventStream {
 	return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
-		const prefill = new PrefillProgressTracker((message) => display.set(message));
 		const thinking = new ThinkingProgressTracker((message) => display.set(message));
 		display.start();
 
-		// onProviderStreamEvent fires per-chunk BEFORE pi-ai processes it,
-		// giving us the raw parsed JSON object with all fields (including
-		// non-standard ones like prompt_progress). Trackers read directly
-		// from these objects instead of parsing raw SSE bytes.
+		let prefillDone = false;
+		let thinkingActive = false; // gate: start feeding thinking tracker only after prefill finishes
+
+		// Flip the thinking gate when prefill completes (null signal).
+		const onPrefillUpdate = (message: string | null) => {
+			if (!prefillDone && message === null) {
+				prefillDone = true;
+				thinkingActive = true;
+			}
+			display.set(message);
+		};
+
+		const prefill = new PrefillProgressTracker(onPrefillUpdate);
 		const stream = openaiCompletionsStreamSimple(
 			model as Model<"openai-completions">,
 			context,
@@ -59,6 +67,12 @@ export function createProgressStreamSimple(
 					if (c.prompt_progress) {
 						prefill.feed(c.prompt_progress as NonNullable<typeof c.prompt_progress>);
 					}
+
+					// Prefill chunks also carry an empty choices array, so we
+					// can't distinguish them from real content/thinking chunks
+					// by the delta alone. Only start feeding the thinking
+					// tracker once prefill has finished.
+					if (!thinkingActive) return;
 
 					// choices[0].delta carries reasoning deltas for thinking-phase
 					// tracking and content deltas that signal the answer phase.
