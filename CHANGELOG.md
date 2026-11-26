@@ -1,13 +1,20 @@
 # Changelog
 
-## [1.2.0] - 2026-11-08
+Notable changes are recorded here. Headings use Pi's changelog format (`## [version]`), so Pi
+shows the new entries under **Extension Updates** the first time a user launches it after
+updating this package. The heading version must match `version` in `package.json`.
+
+## [1.2.0] - Unreleased
 
 ### Changed
 
 - Replaced byte-level SSE tee with `onProviderStreamEvent` chunk observer. The progress display
   now reads parsed chunks directly from pi-ai's event callback — the custom fetch wrapper, the
-  ReadableStream tee, and the raw SSE line-buffering are gone. The prefill bar and thinking counter
-  render identically; underlying code is ~200 lines simpler.
+  ReadableStream tee, and the raw SSE line-buffering are gone; underlying code is ~200 lines
+  simpler.
+- Entries without an `http(s)://` scheme are dropped from every settings source, matching
+  pi-llama-cpp's URL validation, so a malformed value falls through to the next source instead of
+  producing a provider ID nothing uses.
 
 ### Fixed
 
@@ -16,17 +23,23 @@
   release; this package mirrors that default, so the progress overlay now lands on the provider
   pi-llama-cpp actually registers.
 
-- Verified against Pi 1.5.0 and pi-llama-cpp 0.21.0. No behavioural changes.
+- The thinking counter activates after prefill completes instead of being corrupted by reasoning
+  deltas emitted during prefill, and it is no longer swallowed when a request ends in a tool call.
 
-### Changed
+- The progress overlay no longer replaces the caller's `onProviderStreamEvent`; pi's
+  `provider_stream_event` dispatch, and other extensions listening on it, keep receiving every
+  chunk for llama.cpp models.
 
-- Entries without an `http(s)://` scheme are dropped from every settings source, matching
-  flag, and Pi's provider-registration merge all behave as before, so no other behaviour changed.
+- The thinking counter works with servers that never emit `prompt_progress`; it no longer waits
+  for a prefill completion signal that would never arrive.
+
+- Verified against Pi 1.6.1 and pi-llama-cpp 0.21.0. The `return_progress` request flag and Pi's
+  provider-registration merge all behave as before, so no other behaviour changed.
 
 ### Dependencies
 
 - Pi `>=1.0.2` is now required (was `>=0.84.0`), matching what pi-llama-cpp itself requires;
-  development dependencies pinned to 1.5.0.
+  development dependencies pinned to 1.6.1.
 - `engines.node >=22.19.0`, Pi's own floor.
 - The README now asks for pi-llama-cpp `>=0.17.0`: older versions still default to port 8080, so
   there the server URL has to be configured explicitly.

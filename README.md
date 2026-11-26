@@ -35,7 +35,7 @@ No settings of its own. It reads the same server configuration pi-llama-cpp uses
 
 ## How it works
 
-pi-llama-cpp registers one provider per llama.cpp server without a `streamSimple`. This package reconstructs the same server list from the same settings and registers a teed `streamSimple` on the same provider IDs. Pi's provider merge composes the two, so requests stream through this package's wrapper which parses progress out of the SSE and passes the rest through.
+pi-llama-cpp registers one provider per llama.cpp server without a `streamSimple`. This package reconstructs the same server list from the same settings and registers a `streamSimple` overlay on the same provider IDs. Pi's provider merge composes the two, so requests stream through this package's wrapper, which reuses the built-in OpenAI-completions stream and observes each parsed chunk via pi-ai's `onProviderStreamEvent` callback, chaining to any handler pi passed along. A `before_provider_request` handler scopes `return_progress: true` onto llama.cpp requests, so the servers emit `prompt_progress`.
 
 ## Development
 

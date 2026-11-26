@@ -146,9 +146,9 @@ describe("extension entry", () => {
 			chunk({ content: "hi" }) +
 			chunk({}, undefined, "stop") +
 			"data: [DONE]\n\n";
-		// The entry's streamSimple tees through `globalThis.fetch` (the
-		// `createProgressStreamSimple` default), so stub it before the entry
-		// runs; the teed wrapper still drives the display.
+		// The entry's streamSimple observes chunks through pi-ai's built-in
+		// stream, which fetches from `globalThis.fetch`; stub it before the
+		// entry runs so the parsed chunks drive the display end to end.
 		const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => makeSseResponse(sse));
 
 		const { pi, registrations, handlers } = makeFakePi();
@@ -168,7 +168,7 @@ describe("extension entry", () => {
 		handlers.get("before_agent_start")!({}, ctx);
 		handlers.get("turn_start")!({}, ctx);
 
-		// A request on the default-server provider tees progress into the
+		// A request on the default-server provider drives progress into the
 		// attached working message line.
 		const streamSimple = registrations[0].config
 			.streamSimple as (
