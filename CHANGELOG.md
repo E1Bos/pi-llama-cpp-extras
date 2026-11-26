@@ -6,6 +6,16 @@ updating this package. The heading version must match `version` in `package.json
 
 ## [1.2.0] - Unreleased
 
+### Added
+
+- Automatic session titles. A session with no name is listed by its first prompt, so after the first
+  turn settles this package asks the model the session already uses for a short label and names the
+  session with it. `/auto-title on|off|status` switches it and prints the settings file, which lives
+  at `<agent-dir>/extensions/pi-llama-cpp-extras.json`. On by default, so installing this package
+  adds one small request per new session, and only for sessions on a llama.cpp server this package
+  resolved. Sessions you named yourself are never renamed, a rename that lands mid-request still
+  wins, and the title request never writes to the progress line.
+
 ### Changed
 
 - Replaced byte-level SSE tee with `onProviderStreamEvent` chunk observer. The progress display
