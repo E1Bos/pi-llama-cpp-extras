@@ -71,6 +71,12 @@ export class PrefillProgressTracker {
 		this.observe(progress);
 	}
 
+	/** Whether any `prompt_progress` has been observed yet, i.e. whether this
+	 * server reports a prefill phase at all. */
+	hasReceivedProgress(): boolean {
+		return this.hasReceivedPrefill;
+	}
+
 	/** Call when the stream settles (done or error) to restore the default message. */
 	finish(): void {
 		this.onUpdate(null);

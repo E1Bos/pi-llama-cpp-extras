@@ -71,7 +71,13 @@ export function createProgressStreamSimple(
 			// Prefill chunks also carry an empty choices array, so we
 			// can't distinguish them from real content/thinking chunks
 			// by the delta alone. Only start feeding the thinking
-			// tracker once prefill has finished.
+			// tracker once prefill has finished. A server that never
+			// reports prompt_progress has no observable prefill phase,
+			// and the completion signal the gate waits for would never
+			// arrive: open the gate on its first chunk instead.
+			if (!gateActive && !prefill.hasReceivedProgress()) {
+				gateActive = true;
+			}
 			if (!gateActive) return;
 
 			// choices[0].delta carries reasoning deltas for thinking-phase
