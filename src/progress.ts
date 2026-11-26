@@ -211,7 +211,7 @@ export class ThinkingProgressTracker {
 	private thinkingChars = 0;
 	private thinkingStartedAt: number | null = null;
 	private answerStarted = false;
-	private toolCallActive = true; // guarded by first-choice check in feed
+	private toolCallActive = false;
 	private now: () => number;
 	private onUpdate: (message: string | null) => void;
 
@@ -225,7 +225,7 @@ export class ThinkingProgressTracker {
 		this.thinkingChars = 0;
 		this.thinkingStartedAt = null;
 		this.answerStarted = false;
-		this.toolCallActive = true;
+		this.toolCallActive = false;
 	}
 
 	/** Feed a parsed `delta` object from the chunk event (choices[0].delta). */
