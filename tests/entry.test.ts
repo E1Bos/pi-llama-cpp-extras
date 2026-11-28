@@ -477,6 +477,45 @@ describe("extension entry", () => {
 		expect(session.set).toEqual(["Rename sessions"]);
 	});
 
+	it("drops the captured body when the session compacts", async () => {
+		const seen: Array<Record<string, unknown> | undefined> = [];
+		const { pi, emit, session } = makeFakePi();
+		createEntry({
+			projectSettings: () => null,
+			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
+			env: {},
+			isAutoTitleEnabled: () => true,
+			generateTitle: async (request) => {
+				seen.push(request.conversation);
+				return "Rename sessions";
+			},
+		})(pi);
+
+		await emit(
+			"before_provider_request",
+			{
+				type: "before_provider_request",
+				payload: { model: "qwen", messages: [{ role: "user", content: "a transcript about to be summarized" }], stream: true },
+			},
+			{ model: { provider: "local" } },
+		);
+
+		// Compaction rewrites the branch. The body captured before it belongs to a
+		// transcript the session no longer has, and replaying it evicts the
+		// post-compaction prefix the session now runs on.
+		await emit(
+			"session_compact",
+			{ type: "session_compact", compactionEntry: {}, fromExtension: false, reason: "threshold", willRetry: false },
+			autoTitleCtx("local", []),
+		);
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await flush();
+
+		expect(seen).toHaveLength(1);
+		expect(seen[0]).toBeUndefined();
+		expect(session.set).toEqual(["Rename sessions"]);
+	});
+
 	it("persists the toggle to the settings file when no storage is injected", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "pilce-entry-"));
 		try {

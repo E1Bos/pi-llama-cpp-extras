@@ -139,15 +139,23 @@ export function createEntry(deps: EntryDeps = {}) {
 			return event.payload;
 		});
 
-		// A new session must not replay the previous one's transcript, and a rewind
-		// or an edit must not replay a branch the user just left: both would title
-		// from the wrong conversation and evict the prefix the live branch depends on.
-		// The next `before_provider_request` refills the capture with the body pi is
-		// really sending, so clearing costs one capture and cannot starve a title.
+		// A new session must not replay the previous one's transcript, a rewind or an
+		// edit must not replay a branch the user just left, and a compaction must not
+		// replay the body from before it: all three would title from a conversation the
+		// user no longer has and evict the prefix the live branch depends on. The next
+		// `before_provider_request` refills the capture with the body pi is really
+		// sending, so clearing costs one capture and cannot starve a title.
+		//
+		// Compaction is the case that costs the most, because it is the one that happens
+		// inside a long session: the captured body is the pre-compaction transcript, and
+		// replaying it evicts exactly the post-compaction prefix the session now runs on.
 		pi.on("session_start", () => {
 			conversation = undefined;
 		});
 		pi.on("session_tree", () => {
+			conversation = undefined;
+		});
+		pi.on("session_compact", () => {
 			conversation = undefined;
 		});
 
