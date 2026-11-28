@@ -8,12 +8,29 @@
  *
  * Gates, in order: toggled on, a session with a UI we can report through (TUI
  * or an RPC host such as pi web), agent idle, the session has no name yet, we
- * have not already titled or been beaten to it, and the current model belongs
- * to one of the llama.cpp providers this package resolved. The request itself is
- * assembled and sent in `title-request.ts`.
+ * have not already named it or been beaten to it, the session still fits the
+ * server's context, the current model belongs to one of the llama.cpp providers
+ * this package resolved, and there is a captured request body to continue. The
+ * request itself is assembled and sent in `title-request.ts`.
+ *
+ * One launch, up to two requests. The first asks the conversation's own way. If
+ * the answer is not a label, a second request asks again in wording that rules out
+ * the two answers a tool loop produces: a tool call, and a sentence about the
+ * task. Only the appended turn differs, so the retry still continues the
+ * conversation the server is holding and costs almost no prefill. The request
+ * caps the thinking phase by token budget rather than by switching thinking off,
+ * because every switch that reaches the chat template re-renders the prompt and
+ * evicts the prefix this module exists to protect.
+ *
+ *
+ * Ownership rather than a flag: `ownedName` is the exact name we last wrote. It
+ * makes the echo of our own write recognisable, which is the only thing that
+ * distinguishes "the user renamed it" from "the rename is mine", and it is what a
+ * later relabel starts from. A name we did not write means the session is the
+ * user's from then on.
  *
  * `/auto-title now` runs the same request by hand and drops four of those gates:
- * the toggle, the existing name, `titled`/`manual`, and the launch budget, all
+ * the toggle, the existing name, our own previous title, and the launch budget, all
  * of which exist to stop this package pestering a user who just asked. What
  * stays is `hasUI`, `isIdle`, one request at a time, and a refusal where the
  * automatic path would have returned silently. See `titleNow`.
@@ -45,54 +62,58 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { readAutoTitle, settingsPath, writeAutoTitle } from "./title-settings";
 import {
-	buildFallbackBody,
 	buildReplayBody,
+	isContextOverflowError,
 	postChatCompletion,
 	type ChatBody,
 	type TitleEndpoint,
 } from "./title-request";
 import {
-	cleanTitle,
+	classifyTitle,
 	clipText,
-	firstTurnTexts,
-	type FirstTurnTexts,
 	TITLE_MAX_LAUNCHES,
 	TITLE_TIMEOUT_MS,
+	type TitleProblem,
+	type TitleReply,
 } from "./title";
-
-/** Nothing to describe. The replay path needs no transcript, so it gets this. */
-const NO_TURNS: FirstTurnTexts = { prompt: "", answer: "" };
 
 export interface TitleRequest {
 	model: Model<Api>;
 	/** Provider endpoint and headers, resolved through Pi's registry. */
 	endpoint: TitleEndpoint;
-	/** The agent's last request body for this session, when we saw one. */
-	conversation: ChatBody | undefined;
-	/** First prompt and first answer, for the no-conversation fallback. */
-	turns: FirstTurnTexts;
+	/**
+	 * The agent's last request body for this session, read when the launch began
+	 * rather than when the request is sent: a compaction while we are waiting
+	 * clears the capture, and replaying the conversation the session actually had
+	 * beats replaying nothing.
+	 */
+	conversation: ChatBody;
 	signal: AbortSignal;
 }
 
 /**
- * Produce a cleaned title, or `""` when the attempt produced nothing usable.
+ * Produce a usable title, or say which kind of answer got in the way of one.
  * Injectable so the state machine can be tested without a model.
  */
-export type TitleGenerator = (request: TitleRequest) => Promise<string>;
+export type TitleGenerator = (request: TitleRequest) => Promise<TitleReply>;
 
-/** Default generator: continue the session's own conversation with one turn. */
-export const generateTitleWithModel: TitleGenerator = async ({
-	model,
-	endpoint,
-	conversation,
-	turns,
-	signal,
-}) => {
-	const body = conversation
-		? buildReplayBody(conversation)
-		: buildFallbackBody(model.id, turns);
-	const { text } = await postChatCompletion(endpoint, body, signal);
-	return cleanTitle(text);
+/**
+ * Default generator: continue the session's own conversation, ask once, and ask
+ * again in the retry wording when the answer was not a label. A cancelled launch
+ * does not get a second request.
+ */
+export const generateTitleWithModel: TitleGenerator = async ({ model, endpoint, conversation, signal }) => {
+	const ask = async (attempt: 1 | 2): Promise<TitleReply> => {
+		const { reply } = await postChatCompletion(
+			endpoint,
+			buildReplayBody(conversation, model.id, attempt),
+			signal,
+		);
+		return classifyTitle(reply);
+	};
+	const first = await ask(1);
+	if (!first.problem || signal.aborted) return first;
+	return ask(2);
 };
 
 export interface AutoTitleDeps {
@@ -115,10 +136,15 @@ interface SessionState {
 	launches: number;
 	/** Failure kinds already reported; a broken server should not warn per turn. */
 	warnedAbout: Set<WarnKind>;
-	/** We set a name for this session; never act again. */
-	titled: boolean;
+	/** The exact name we last wrote, or `undefined` until we write one. */
+	ownedName: string | undefined;
 	/** The name is or became somebody else's. */
 	manual: boolean;
+	/**
+	 * The session stopped fitting the server's context. Every later title request
+	 * would fail the same way, so this session is done trying, by request included.
+	 */
+	overflowed: boolean;
 	inflight: InFlight | undefined;
 }
 
@@ -157,8 +183,9 @@ function freshState(): SessionState {
 	return {
 		launches: 0,
 		warnedAbout: new Set<WarnKind>(),
-		titled: false,
+		ownedName: undefined,
 		manual: false,
+		overflowed: false,
 		inflight: undefined,
 	};
 }
@@ -168,23 +195,87 @@ function quoted(text: string): string {
 	return `"${clipText(text)}"`;
 }
 
+/** Are these the same label? Case and spacing are the model's to choose. */
+function sameTitle(a: string, b: string | undefined): boolean {
+	if (b === undefined) return false;
+	return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
 /**
  * The kinds of trouble worth telling a user about. One notification per kind
  * per session: a broken server must not warn every turn, but a first failure
  * must not spend the session's only slot and silence a different, actionable
  * one later.
  */
-type WarnKind = "transcript" | "endpoint" | "empty-reply" | "request-failed";
+type WarnKind =
+	| "no-body"
+	| "endpoint"
+	| "empty-reply"
+	| "reasoning-only"
+	| "tool-call"
+	| "declined"
+	| "verbose"
+	| "structured"
+	| "request-failed"
+	| "context-too-long";
+
+/**
+ * Which notice a rejected reply deserves. The kinds are deliberately one per
+ * server behaviour, so a model that answers with tool calls says something the
+ * user can act on, and is not filed under the same "no usable title" as a model
+ * that answered nothing.
+ */
+function kindFor(problem: TitleProblem): WarnKind {
+	switch (problem) {
+		case "empty":
+			return "empty-reply";
+		case "reasoning-only":
+			return "reasoning-only";
+		case "tool-call":
+			return "tool-call";
+		case "declined":
+			return "declined";
+		case "verbose":
+			return "verbose";
+		case "structured":
+			return "structured";
+	}
+}
+
+/** Why each kind failed, in the words a person reads in the notice. */
+function reasonFor(problem: TitleProblem): string {
+	switch (problem) {
+		case "empty":
+			return "the model returned no text at all, after both wordings";
+		case "reasoning-only":
+			return "the model thought without ever writing a title; this model may need a larger thinking budget";
+		case "tool-call":
+			return "the model called a tool instead of naming the session";
+		case "declined":
+			return "the model wrote about the task instead of a title";
+		case "verbose":
+			return "the model wrote a sentence rather than a label";
+		case "structured":
+			return "the model answered in markup or JSON rather than a label";
+	}
+}
 
 /**
  * Turn the registry's auth answer into an endpoint. A `null` header means the
  * credential store wants that header gone, so it is dropped rather than sent.
+ *
+ * The base is the OpenAI-compatible root pi itself uses, which already ends at
+ * `/v1` for a llama.cpp server. A hand-written model entry that names the server
+ * root instead gets `/v1` added, rather than a `/chat/completions` path the
+ * server has never served.
  */
 function endpointFor(base: string, auth: { apiKey?: string; headers?: Record<string, string | null> }): TitleEndpoint {
 	const headers: Record<string, string> = {};
 	for (const [name, value] of Object.entries(auth.headers ?? {})) if (value !== null) headers[name] = value;
 	if (auth.apiKey && !headers.authorization) headers.authorization = `Bearer ${auth.apiKey}`;
-	return { url: `${base.replace(/\/+$/, "")}/chat/completions`, headers };
+	const root = base.replace(/\/+$/, "");
+	const url = /\/v1$/.test(root) ? `${root}/chat/completions` : `${root}/v1/chat/completions`;
+	return { url, headers };
 }
 
 /** Build the factory. `deps` are injectable for tests. */
@@ -240,27 +331,6 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 			return deps.providerIds().has(model.provider) ? model : undefined;
 		};
 
-		/** First prompt and first answer, read from the session rather than an
-		event payload, so a resumed session gets the same treatment as a new one.
-		Used only by the fallback path; the replay path describes the session by
-		replaying what pi sent. */
-		const readTurns = (ctx: ExtensionContext): FirstTurnTexts | undefined => {
-			try {
-				const branch = ctx.sessionManager.getBranch() as readonly unknown[];
-				const messages = branch
-					.map((entry) =>
-						typeof entry === "object" && entry !== null && (entry as { type?: unknown }).type === "message"
-							? (entry as { message?: unknown }).message
-							: undefined,
-					)
-					.filter((message) => message !== undefined);
-				return firstTurnTexts(messages);
-			} catch {
-				// A branch shape we do not understand. `undefined` means "could not look",
-				// which is not the same answer as "looked, and there is nothing yet".
-			}
-		};
-
 		const resolveEndpoint = async (
 			ctx: ExtensionContext,
 			model: Model<Api>,
@@ -275,7 +345,7 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 		const runRequest = async (
 			ctx: ExtensionContext,
 			model: Model<Api>,
-			turns: FirstTurnTexts,
+			conversation: ChatBody,
 			launch: Launch,
 		) => {
 			const controller = new AbortController();
@@ -309,13 +379,7 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 					report("endpoint", `no endpoint or credential for provider "${model.provider}"`);
 					return;
 				}
-				const title = await generate({
-					model,
-					endpoint,
-					conversation: conversationOf(),
-					turns,
-					signal: controller.signal,
-				});
+				const reply = await generate({ model, endpoint, conversation, signal: controller.signal });
 				// Superseded by a cancel, which already returned the launch to the
 				// budget, or by a session switch, which moved `epoch` without touching
 				// the new `state`. Either way this reply belongs to another session.
@@ -328,16 +392,23 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 					return;
 				}
 				if (!manual && state.manual) return;
-				if (!title) {
-					report("empty-reply", "the model did not return a usable title");
+				const title = reply.title;
+				if (reply.problem) {
+					report(kindFor(reply.problem), reasonFor(reply.problem));
 					return;
 				}
-				// `titled` before the write, so the `session_info_changed` echo of our own
-				// rename hits that handler's `state.titled` guard instead of marking the
-				// session manual. Same order for a relabel, which needs it even more: the
-				// session is already named, so any echo that misses the guard reads as a
-				// takeover and would stop every later title.
-				state.titled = true;
+				// Record the name before the write, so the `session_info_changed` echo of
+				// our own rename is recognised as ours. Order matters most for a relabel:
+				// the session already carries a name, so an echo that missed the guard
+				// would read as a takeover and stop every later title.
+				if (sameTitle(title, launch.nameAtLaunch)) {
+					// The model looked at the session and agreed with the label. Say so
+					// rather than appending a `session_info` entry that changes nothing and
+					// waking every host that listens for one.
+					if (manual) ctx.ui?.notify(`auto-title: still ${quoted(title)}. Nothing written.`, "info");
+					return;
+				}
+				state.ownedName = title;
 				pi.setSessionName(title);
 				if (manual) {
 					// Read as a rename, not a status: the old label comes first, so one the
@@ -360,6 +431,18 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 					: error instanceof Error
 						? error.message
 						: String(error);
+				if (isContextOverflowError(reason)) {
+					// The session, not the server, is the problem: the replay carries the
+					// whole conversation plus a capped output budget, and pi's advertised
+					// context window can be larger than the engine's own `n_ctx`. Retrying
+					// spends a doomed request every time, so say it once and stop.
+					state.overflowed = true;
+					report(
+						"context-too-long",
+						`the conversation no longer fits the server's context (${clipText(reason, 140)}), so auto-title stops trying for this session. A shorter session, or a larger context window, is the fix.`,
+					);
+					return;
+				}
 				report("request-failed", reason);
 			} finally {
 				clearTimeout(timer);
@@ -368,7 +451,8 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 		};
 
 		const maybeTitle = (event: { aborted: boolean }, ctx: ExtensionContext): void => {
-			if (state.titled || state.manual || state.inflight) return;
+			if (state.ownedName !== undefined || state.manual || state.inflight) return;
+			if (state.overflowed) return;
 			if (event.aborted) return;
 			if (state.launches >= TITLE_MAX_LAUNCHES) return;
 			if (!isEnabled()) return;
@@ -381,19 +465,20 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 			}
 			const model = llamaModel(ctx);
 			if (!model) return;
-			// The replay path describes the session by replaying the body pi already
-			// sent, so it needs no transcript of its own; only the fallback reads one.
-			if (conversationOf()) {
-				void runRequest(ctx, model, NO_TURNS, AUTO_LAUNCH);
+			// The conversation pi already sent is the only thing this module is willing
+			// to describe. A prompt written from scratch is the unrelated request that
+			// costs the user's next message a full re-prefill, and it would label the
+			// session from its first turn instead of from where it now is.
+			const conversation = conversationOf();
+			if (!conversation) {
+				warn(
+					ctx,
+					"no-body",
+					"there is no request to replay for this session yet, so naming it would evict its cache. It will try again after the next turn",
+				);
 				return;
 			}
-			const turns = readTurns(ctx);
-			if (!turns) {
-				warn(ctx, "transcript", "could not read the session transcript");
-				return;
-			}
-			if (!turns.prompt) return;
-			void runRequest(ctx, model, turns, AUTO_LAUNCH);
+			void runRequest(ctx, model, conversation, AUTO_LAUNCH);
 		};
 
 		/**
@@ -402,21 +487,30 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 		 *
 		 * Four gates from the automatic path are dropped, because every one of them
 		 * exists to stop this package pestering someone who has just asked: the toggle,
-		 * the existing name, `titled`/`manual`, and the launch budget. `isIdle` and
+		 * the existing name, our own previous title, and the launch budget. `isIdle` and
 		 * `inflight` stay and matter most here: these servers serialise request slots, and
 		 * Pi runs extension commands immediately even while a turn is streaming, so an
 		 * unchecked `now` would queue in front of the user's own answer.
 		 *
-		 * Replay-only. Without a captured request body there is no safe question to ask:
-		 * the fallback body opens a fresh conversation, which is the unrelated request
-		 * measured at a full re-prefill of the session (`title-request.ts`), and it
-		 * describes only the first turn, so it would label a drifted session with the
-		 * turn that drifted away from. Refusing and asking for one message first is the
-		 * cheaper mistake.
+		 * Replay-only, which is the same rule the automatic path follows: without a
+		 * captured request body the only question left is one written from scratch, and
+		 * that is the unrelated request measured at a full re-prefill of the session
+		 * (`title-request.ts`). It would also label a drifted session with the turn that
+		 * drifted away from. Refusing and asking for one message first is the cheaper
+		 * mistake.
 		 */
 		const titleNow = (ctx: ExtensionCommandContext): void => {
 			if (state.inflight) {
 				ctx.ui?.notify("auto-title: a title request is already running.", "info");
+				return;
+			}
+			// Not a gate the user asked us to drop: the request cannot succeed at all, in
+			// this session, at any length of conversation it now has.
+			if (state.overflowed) {
+				ctx.ui?.notify(
+					"auto-title: this conversation no longer fits the server's context, so a title request would fail the same way it did before. Start a shorter session or widen the context window.",
+					"warning",
+				);
 				return;
 			}
 			if (!ctx.hasUI) return;
@@ -435,14 +529,15 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 				);
 				return;
 			}
-			if (!conversationOf()) {
+			const conversation = conversationOf();
+			if (!conversation) {
 				ctx.ui?.notify(
 					"auto-title: nothing to replay yet, so a title here would evict this session's cache and describe only its first turn. Send a message, then run /auto-title now again.",
 					"warning",
 				);
 				return;
 			}
-			void runRequest(ctx, model, NO_TURNS, { mode: "manual", nameAtLaunch: pi.getSessionName() });
+			void runRequest(ctx, model, conversation, { mode: "manual", nameAtLaunch: pi.getSessionName() });
 		};
 
 		// A new or resumed session starts a fresh budget. Fork and reload included:
@@ -464,10 +559,25 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 		pi.on("session_tree", (_event, ctx) => abortInflight(true, ctx));
 		pi.on("session_shutdown", () => abortInflight(false));
 
-		// Any name we did not generate means the user took the session over.
+		// Any name that is not the exact one we wrote means somebody else took the
+		// session over: `/name`, the resume picker, the pi web sidebar, or another
+		// extension. The echo of our own write is the one name that is not a takeover,
+		// which is why `ownedName` holds the string rather than a flag saying we wrote
+		// something: after a relabel there are two names that are not ours, and only
+		// one of them is ours to ignore.
 		pi.on("session_info_changed", (event) => {
-			if (event.name === undefined) return;
-			if (state.titled) return;
+			// A name that goes away is the session coming back unnamed, whether the user
+			// cleared ours or pi web cleared a name of their own. There is then no user
+			// name left to protect, so titling is re-armed on the next settled turn; a
+			// session that already spent its launches still will not spend more.
+			if (event.name === undefined) {
+				if (state.ownedName !== undefined) {
+					state.ownedName = undefined;
+					state.manual = false;
+				}
+				return;
+			}
+			if (event.name === state.ownedName) return;
 			state.manual = true;
 			abortInflight(false);
 		});

@@ -1,13 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-	buildFallbackBody,
 	buildReplayBody,
 	isChatBody,
+	isContextOverflowError,
 	postChatCompletion,
-	replyText,
+	replyShape,
 	snapshotRequestBody,
 } from "../src/title-request";
-import { TITLE_INSTRUCTION, TITLE_MAX_TOKENS } from "../src/title";
+import {
+	TITLE_INSTRUCTION,
+	TITLE_INSTRUCTION_RETRY,
+	TITLE_MAX_TOKENS,
+	TITLE_THINKING_BUDGET_TOKENS,
+} from "../src/title";
 
 const CONVERSATION = {
 	model: "qwen3",
@@ -24,6 +29,9 @@ const CONVERSATION = {
 	reasoning_effort: "medium",
 	temperature: 1,
 };
+
+/** The body a title request becomes: the capture, plus one turn of ours. */
+const replay = (attempt: 1 | 2 = 1) => buildReplayBody(CONVERSATION, "qwen3-current", attempt);
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -64,7 +72,7 @@ describe("snapshotRequestBody", () => {
 
 describe("buildReplayBody", () => {
 	it("keeps the conversation byte-for-byte and appends only our own turn", () => {
-		const body = buildReplayBody(CONVERSATION);
+		const body = replay();
 		const messages = body.messages as Array<{ role: string }>;
 
 		// The whole point: every message the server already evaluated, in order,
@@ -78,27 +86,57 @@ describe("buildReplayBody", () => {
 		expect(messages).toHaveLength(CONVERSATION.messages.length + 1);
 	});
 
-	it("carries the fields that change the rendered prompt through unchanged", () => {
-		const body = buildReplayBody(CONVERSATION);
-		expect(body.model).toBe("qwen3");
-		expect(body.tools).toEqual(CONVERSATION.tools);
-		expect(body.reasoning_effort).toBe("medium");
-		expect(body.temperature).toBe(1);
+	it("names the model the session is on, not the one the capture was taken from", () => {
+		// A session can change model without changing the conversation. Sending the
+		// captured id would ask the server to answer as a model the user left, which
+		// on a one-model router means loading that model and evicting this one.
+		expect(replay().model).toBe("qwen3-current");
+		expect(CONVERSATION.model).toBe("qwen3");
 	});
 
-	it("replaces only generation controls", () => {
-		const body = buildReplayBody(CONVERSATION);
+	it("leaves every field that shapes the rendered prompt alone", () => {
+		const body = replay();
+		expect(body.tools).toEqual(CONVERSATION.tools);
+		expect(body.reasoning_effort).toBe("medium");
+	});
+
+	it("sets the sampling and budget fields that do not reach the template", () => {
+		const body = replay();
 		expect(body.stream).toBe(false);
+		expect(body.temperature).toBe(0);
 		expect(body.max_completion_tokens).toBe(TITLE_MAX_TOKENS);
 		expect(body.max_completion_tokens).not.toBe(CONVERSATION.max_completion_tokens);
+		expect(body.reasoning_budget_tokens).toBe(TITLE_THINKING_BUDGET_TOKENS);
+		expect(body.thinking_budget_tokens).toBe(TITLE_THINKING_BUDGET_TOKENS);
 		expect(body).not.toHaveProperty("stream_options");
 		expect(body.stop).toEqual(["\n"]);
+	});
+
+	it("caps thinking by token budget rather than by switching thinking off", () => {
+		// `reasoning_effort` and `chat_template_kwargs.enable_thinking` re-render the
+		// prompt shorter, which costs this request and the user's next message their
+		// cache. A numeric budget is sampling-side and keeps the prefix.
+		const body = replay();
+		expect(body.reasoning_effort).toBe(CONVERSATION.reasoning_effort);
+		expect(body).not.toHaveProperty("chat_template_kwargs");
+		expect(body).not.toHaveProperty("tool_choice");
+	});
+
+	it("differs between attempts only in the appended turn", () => {
+		const first = replay(1);
+		const second = replay(2);
+		const messages = (body: ReturnType<typeof replay>) => body.messages as Array<{ content: string }>;
+
+		expect(messages(second).slice(0, -1)).toEqual(messages(first).slice(0, -1));
+		expect(messages(second).at(-1)!.content).toBe(TITLE_INSTRUCTION_RETRY);
+		expect(messages(second).at(-1)!.content).not.toBe(TITLE_INSTRUCTION);
+		expect({ ...second, messages: undefined }).toEqual({ ...first, messages: undefined });
 	});
 
 	it("overrides whichever token budget field the captured body used", () => {
 		const maxTokensBody = { ...CONVERSATION, max_completion_tokens: undefined, max_tokens: 9999 };
 		delete maxTokensBody.max_completion_tokens;
-		const body = buildReplayBody(maxTokensBody);
+		const body = buildReplayBody(maxTokensBody, "qwen3-current");
 		expect(body.max_tokens).toBe(TITLE_MAX_TOKENS);
 		expect(body).not.toHaveProperty("max_completion_tokens");
 	});
@@ -106,68 +144,77 @@ describe("buildReplayBody", () => {
 	it("defaults the budget field when the captured body carried neither", () => {
 		const noBudget = { ...CONVERSATION, max_completion_tokens: undefined };
 		delete noBudget.max_completion_tokens;
-		const body = buildReplayBody(noBudget);
+		const body = buildReplayBody(noBudget, "qwen3-current");
 
 		// Sending no budget at all would leave the title request on the engine's own
 		// output limit, which is far too small for a thinking model to reach a label
-		// through, and would disagree with the fallback path, which always budgets.
+		// through.
 		expect(body.max_completion_tokens).toBe(TITLE_MAX_TOKENS);
 		expect(body).not.toHaveProperty("max_tokens");
 	});
 
 	it("keeps a stop sequence the agent already set", () => {
-		const body = buildReplayBody({ ...CONVERSATION, stop: ["</s>"] });
+		const body = buildReplayBody({ ...CONVERSATION, stop: ["</s>"] }, "qwen3-current");
 		expect(body.stop).toEqual(["</s>"]);
 	});
 });
 
-describe("buildFallbackBody", () => {
-	it("describes the excerpt and asks for the title", () => {
-		const body = buildFallbackBody("qwen3", { prompt: "why is prefill slow", answer: "cache eviction" });
-		const messages = body.messages as Array<{ role: string; content: string }>;
-		expect(body.model).toBe("qwen3");
-		expect(messages[0].role).toBe("system");
-		expect(messages[0].content).toContain("excerpt below");
-		expect(messages[1].content).toContain("User message:\nwhy is prefill slow");
-		expect(messages[1].content).toContain("Assistant reply:\ncache eviction");
-		expect(messages[1].content).toContain(TITLE_INSTRUCTION);
-		expect(body.stream).toBe(false);
-	});
-
-	it("omits the reply section when there is no answer", () => {
-		const messages = buildFallbackBody("qwen3", { prompt: "why", answer: "" }).messages as Array<{
-			content: string;
-		}>;
-		expect(messages[1].content).not.toContain("Assistant reply:");
-	});
-});
-
-describe("replyText", () => {
-	it("reads a plain string reply", () => {
-		expect(replyText({ choices: [{ message: { content: "Session titles" } }] })).toBe("Session titles");
+describe("replyShape", () => {
+	it("reads a plain string reply and its finish reason", () => {
+		expect(
+			replyShape({ choices: [{ message: { content: "Session titles" }, finish_reason: "stop" }] }),
+		).toEqual({ text: "Session titles", reasoningChars: 0, toolCalls: 0, finishReason: "stop" });
 	});
 
 	it("joins content parts and ignores non-text parts", () => {
 		expect(
-			replyText({ choices: [{ message: { content: [{ type: "text", text: "A" }, { type: "other" }, { type: "text", text: "B" }] } }] }),
+			replyShape({
+				choices: [
+					{ message: { content: [{ type: "text", text: "A" }, { type: "other" }, { type: "text", text: "B" }] } },
+				],
+			}).text,
 		).toBe("A B");
 	});
 
-	it("returns empty for shapes that carry no text", () => {
-		expect(replyText({})).toBe("");
-		expect(replyText({ choices: [] })).toBe("");
-		expect(replyText(null)).toBe("");
+	it("counts reasoning under either name the servers use", () => {
+		expect(replyShape({ choices: [{ message: { reasoning_content: "a long chain of thought" } }] }).reasoningChars).toBe(
+			"a long chain of thought".length,
+		);
+		expect(
+			replyShape({
+				choices: [{ message: { reasoning: [{ type: "reasoning", reasoning: "thought" }, { text: "more" }] } }],
+			}).reasoningChars,
+		).toBe("thought more".length);
+	});
+
+	it("counts the tool calls a model made instead of answering", () => {
+		const shape = replyShape({
+			choices: [
+				{
+					finish_reason: "tool_calls",
+					message: { content: null, tool_calls: [{ id: "1" }, { id: "2" }] },
+				},
+			],
+		});
+		expect(shape).toEqual({ text: "", reasoningChars: 0, toolCalls: 2, finishReason: "tool_calls" });
+	});
+
+	it("returns an empty shape for replies that carry nothing", () => {
+		const EMPTY = { text: "", reasoningChars: 0, toolCalls: 0, finishReason: undefined };
+		expect(replyShape({})).toEqual(EMPTY);
+		expect(replyShape({ choices: [] })).toEqual(EMPTY);
+		expect(replyShape(null)).toEqual(EMPTY);
 	});
 });
 
 describe("postChatCompletion", () => {
 	const endpoint = { url: "http://127.0.0.1:9931/v1/chat/completions", headers: { authorization: "Bearer x" } };
 
-	it("posts the body with the endpoint headers and returns text plus usage", async () => {
+	it("posts the body with the endpoint headers and returns the reply shape plus usage", async () => {
 		const fetchMock = vi.fn(async (_url: unknown, init: RequestInit) => {
 			return new Response(
 				JSON.stringify({
-					choices: [{ message: { content: "Code review branch" } }],
+					choices: [{ message: { content: "Code review branch" }, finish_reason: "stop" }],
 					usage: { prompt_tokens: 1574, prompt_tokens_details: { cached_tokens: 1542 } },
 				}),
 				{ status: 200, headers: { "content-type": "application/json" } },
@@ -177,7 +224,12 @@ describe("postChatCompletion", () => {
 
 		const result = await postChatCompletion(endpoint, { model: "qwen3" }, new AbortController().signal);
 
-		expect(result.text).toBe("Code review branch");
+		expect(result.reply).toEqual({
+			text: "Code review branch",
+			reasoningChars: 0,
+			toolCalls: 0,
+			finishReason: "stop",
+		});
 		expect((result.usage as { prompt_tokens_details: { cached_tokens: number } }).prompt_tokens_details.cached_tokens).toBe(1542);
 		const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
 		expect(init.method).toBe("POST");
@@ -187,13 +239,48 @@ describe("postChatCompletion", () => {
 	});
 
 	it("throws with the status and a clipped server message", async () => {
-		vi.stubGlobal(
-			"fetch",
-			async () => new Response("context length exceeded", { status: 400 }),
-		);
+		vi.stubGlobal("fetch", async () => new Response("context length exceeded", { status: 400 }));
 
 		await expect(
 			postChatCompletion(endpoint, { model: "qwen3" }, new AbortController().signal),
 		).rejects.toThrow("HTTP 400: context length exceeded");
 	});
+});
+
+describe("isContextOverflowError", () => {
+	/** Shapes reported by real servers, wrapped the way `postChatCompletion` wraps them. */
+	const OVERFLOWS = [
+		'HTTP 400: {"error":{"message":"The request exceeds the available context size. Try increasing the context size or adding a slot with more memory","type":"fail_stream","code":400}}',
+		'HTTP 400: {"error":{"message":"The requested capacity exceeds context size: 4096 tokens requested, 2048 available","type":"invalid_request_error","code":400}}',
+		"HTTP 400: context length exceeded",
+		'HTTP 400: {"error":{"message":"maximum context length is 4096 tokens, however you requested 8192 tokens","type":"InvalidRequestError"}}',
+		"HTTP 400: The input is too long. Please shorten it and try again.",
+		"HTTP 400: too many tokens in the prompt",
+	];
+
+	for (const message of OVERFLOWS) {
+		it(`recognises ${message.slice(0, 60)}\u2026`, () => {
+			expect(isContextOverflowError(message)).toBe(true);
+		});
+	}
+
+	/**
+	 * Failures the session should try again after. A wrong guess here stops a
+	 * titlable session or keeps a doomed one asking, so both directions are pinned.
+	 */
+	const RETRYABLE = [
+		"connect ECONNREFUSED 127.0.0.1:9931",
+		"socket hang up",
+		"the title request timed out after 30s",
+		"HTTP 500: Internal Server Error",
+		'HTTP 400: {"error":{"message":"model not found: qwen3","type":"invalid_request_error"}}',
+		'HTTP 503: {"error":{"message":"The requested capacity and the available capacity are busy: please shorten your prompt if the issue persists","code":503}}',
+		"HTTP 401: unauthorized",
+	];
+
+	for (const message of RETRYABLE) {
+		it(`leaves ${message.slice(0, 60)}\u2026 retryable`, () => {
+			expect(isContextOverflowError(message)).toBe(false);
+		});
+	}
 });

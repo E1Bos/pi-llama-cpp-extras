@@ -140,9 +140,13 @@ export function createEntry(deps: EntryDeps = {}) {
 		});
 
 		// A new session must not replay the previous one's transcript, a rewind or an
-		// edit must not replay a branch the user just left, and a compaction must not
-		// replay the body from before it: all three would title from a conversation the
-		// user no longer has and evict the prefix the live branch depends on. The next
+		// edit must not replay a branch the user just left, a compaction must not
+		// replay the body from before it, and a model switch must not replay a body
+		// whose `model` field names the model the user just left: all four would title
+		// from a conversation the user no longer has, and each also evicts the prefix
+		// the live state depends on. The model case is the worst of them, because the
+		// captured id is sent to the server, which on a one-model router answers by
+		// loading that model and evicting the one the session is using. The next
 		// `before_provider_request` refills the capture with the body pi is really
 		// sending, so clearing costs one capture and cannot starve a title.
 		//
@@ -156,6 +160,9 @@ export function createEntry(deps: EntryDeps = {}) {
 			conversation = undefined;
 		});
 		pi.on("session_compact", () => {
+			conversation = undefined;
+		});
+		pi.on("model_select", () => {
 			conversation = undefined;
 		});
 

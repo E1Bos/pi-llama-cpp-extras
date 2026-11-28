@@ -6,7 +6,8 @@ import {
 	type TitleGenerator,
 	type TitleRequest,
 } from "../src/auto-title";
-import type { ChatBody } from "../src/title-request";
+import type { ChatBody, TitleEndpoint } from "../src/title-request";
+import type { TitleProblem, TitleReply } from "../src/title";
 import { TITLE_MAX_LAUNCHES, TITLE_TIMEOUT_MS } from "../src/title";
 
 // --- harness -----------------------------------------------------------------
@@ -20,39 +21,52 @@ interface HarnessOptions {
 	provider?: string;
 	/** Toggle state as read from settings. */
 	enabled?: boolean;
-	/** `sessionManager.getBranch()` entries. */
-	entries?: unknown[];
 	/** The captured agent request body the title request should continue. */
-	conversation?: ChatBody;
+	conversation?: ChatBody | undefined;
+	/**
+	 * Force "no captured body" without saying so, because `undefined` is what the
+	 * option already means when omitted and a test would otherwise pass by accident.
+	 */
+	noConversation?: boolean;
 	/** Whether the registry can produce an endpoint for the model. */
 	endpoint?: boolean;
-	/** Fail this many `sessionManager.getBranch()` calls, as an unreadable transcript would. */
-	branchErrorReads?: number;
 	/**
 	 * Credentials as the registry returns them. Omitting `baseUrl` makes
 	 * `resolveEndpoint` fall back to the model's own, and a `null` header value is
 	 * the credential store asking for that header to be dropped.
 	 */
 	auth?: { baseUrl?: string; apiKey?: string; headers?: Record<string, string | null> };
-	/** Model call (default: resolves `"Qwen3 setup"`). */
+	/** Model call (default: resolves a usable `"Qwen3 setup"` reply). */
 	generate?: TitleGenerator;
 }
 
-const DEFAULT_ENTRIES = [
-	{ type: "message", message: { role: "user", content: "rename sessions", timestamp: 0 } },
-	{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "Sure." }] } },
-	{ type: "custom", customType: "other", data: {} },
-];
+/**
+ * The body pi would have sent: what the title request continues. Every test gets
+ * one unless it asks for `noConversation`, because a replay is the only shape this
+ * package will send, and a harness without a capture would exercise the refusal
+ * while appearing to test the request.
+ */
+const DEFAULT_CONVERSATION: ChatBody = {
+	model: "qwen3",
+	messages: [{ role: "user", content: "rename sessions" }],
+	max_completion_tokens: 8192,
+	reasoning_effort: "medium",
+	stream: true,
+};
+
+/** A reply that says the model answered with `title`. */
+const labelled = (title: string): TitleReply => ({ title, problem: undefined });
 
 function makeHarness(options: HarnessOptions = {}) {
 	const calls: TitleRequest[] = [];
-	let generator: TitleGenerator = options.generate ?? (async () => "Qwen3 setup");
+	let generator: TitleGenerator = options.generate ?? (async () => labelled("Qwen3 setup"));
 	const recordingGenerator: TitleGenerator = async (request) => {
 		calls.push(request);
 		return generator(request);
 	};
 
 	let sessionName = options.name;
+	/** Reads the harness never needs, but pi's context always offers. */
 	let branchReads = 0;
 	const written: string[] = [];
 	const notices: Array<{ message: string; type?: string }> = [];
@@ -85,8 +99,7 @@ function makeHarness(options: HarnessOptions = {}) {
 		sessionManager: {
 			getBranch: () => {
 				branchReads += 1;
-				if (branchReads <= (options.branchErrorReads ?? 0)) throw new Error("unknown entry shape");
-				return options.entries ?? DEFAULT_ENTRIES;
+				return [];
 			},
 		},
 		ui: {
@@ -123,7 +136,7 @@ function makeHarness(options: HarnessOptions = {}) {
 	const saved: boolean[] = [];
 	createAutoTitleEntry({
 		providerIds: () => new Set(["local", "llama-server=http://127.0.0.1:9931"]),
-		conversation: () => options.conversation,
+		conversation: () => (options.noConversation ? undefined : (options.conversation ?? DEFAULT_CONVERSATION)),
 		isEnabled: () => enabled,
 		saveEnabled: (value) => {
 			saved.push(value);
@@ -154,6 +167,8 @@ function makeHarness(options: HarnessOptions = {}) {
 		setGenerate(next: TitleGenerator) {
 			generator = next;
 		},
+		/** How many times the entry looked at the session transcript. */
+		branchReads: () => branchReads,
 		async dispatch(event: string, payload: unknown = {}) {
 			for (const handler of handlers.get(event) ?? []) await handler(payload, ctx);
 		},
@@ -172,9 +187,9 @@ function makeHarness(options: HarnessOptions = {}) {
 
 /** A generator whose result the test releases by hand. */
 function deferred() {
-	let resolve!: (title: string) => void;
+	let resolve!: (reply: TitleReply) => void;
 	let reject!: (error: Error) => void;
-	const promise = new Promise<string>((res, rej) => {
+	const promise = new Promise<TitleReply>((res, rej) => {
 		resolve = res;
 		reject = rej;
 	});
@@ -206,26 +221,40 @@ describe("auto-title", () => {
 		expect(h.written).toHaveLength(1);
 	});
 
-	it("hands the generator the first prompt and the first answer", async () => {
+	it("hands the generator the captured body and the current model", async () => {
 		const h = makeHarness();
 		await h.dispatch("agent_settled", {});
 		await h.flush();
 
-		expect(h.calls[0].turns).toEqual({ prompt: "rename sessions", answer: "Sure." });
+		expect(h.calls[0].conversation).toMatchObject({ model: "qwen3" });
 		expect(h.calls[0].model).toMatchObject({ provider: "local" });
 		expect(h.calls[0].signal).toBeInstanceOf(AbortSignal);
 	});
 
-	it("reads a fresh session's transcript from the session manager, not an event", async () => {
-		const h = makeHarness({
-			entries: [
-				{ type: "message", message: { role: "user", content: "why is prefill slow", timestamp: 0 } },
-			],
-		});
+	it("never reads the session transcript", async () => {
+		// The conversation pi already sent is the only thing described, so there is no
+		// transcript to read. A harness that allowed one would hide a reintroduced
+		// fallback path.
+		const h = makeHarness();
 		await h.dispatch("agent_settled", {});
 		await h.flush();
-		expect(h.calls[0].turns.prompt).toBe("why is prefill slow");
-		expect(h.calls[0].turns.answer).toBe("");
+
+		expect(h.calls).toHaveLength(1);
+		expect(h.branchReads()).toBe(0);
+	});
+
+	it("refuses a session with nothing to replay, and says so once", async () => {
+		const h = makeHarness({ noConversation: true });
+		for (let i = 0; i < 3; i++) {
+			await h.dispatch("agent_settled", {});
+			await h.flush();
+		}
+
+		expect(h.calls).toEqual([]);
+		expect(h.written).toEqual([]);
+		const warnings = h.notices.filter((n) => n.type === "warning");
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0].message).toContain("no request to replay");
 	});
 
 	it("stays silent when the toggle is off", async () => {
@@ -280,12 +309,7 @@ describe("auto-title", () => {
 		expect(h.calls).toEqual([]);
 	});
 
-	it("does not ask when the transcript has no prompt yet", async () => {
-		const h = makeHarness({ entries: [] });
-		await h.dispatch("agent_settled", {});
-		await h.flush();
-		expect(h.calls).toEqual([]);
-	});
+
 
 	it("keeps a name the user chose while the request was in flight", async () => {
 		const pending = deferred();
@@ -298,7 +322,7 @@ describe("auto-title", () => {
 
 		// The user names the session, then our reply arrives too late.
 		h.setName("What I called it");
-		pending.resolve("Qwen3 setup");
+		pending.resolve(labelled("Qwen3 setup"));
 		await h.flush();
 
 		expect(h.written).toEqual([]);
@@ -311,7 +335,7 @@ describe("auto-title", () => {
 
 		await h.dispatch("agent_settled", {});
 		await h.dispatch("session_info_changed", { name: "What I called it" });
-		pending.resolve("Qwen3 setup");
+		pending.resolve(labelled("Qwen3 setup"));
 		await h.flush();
 
 		expect(h.written).toEqual([]);
@@ -331,7 +355,7 @@ describe("auto-title", () => {
 		// The user starts working again: background work is abandoned, and the
 		// abandoned launch is returned to the budget.
 		await h.dispatch("turn_start", {});
-		first.resolve("Stale title");
+		first.resolve(labelled("Stale title"));
 		await h.flush();
 		expect(h.written).toEqual([]);
 
@@ -340,7 +364,7 @@ describe("auto-title", () => {
 	});
 
 	it("caps launches after a reply that is unusable and warns once", async () => {
-		const h = makeHarness({ generate: async () => "" });
+		const h = makeHarness({ generate: async () => ({ title: "", problem: "empty" as TitleProblem }) });
 		for (let i = 0; i < TITLE_MAX_LAUNCHES + 2; i++) {
 			await h.dispatch("agent_settled", {});
 			await h.flush();
@@ -350,8 +374,49 @@ describe("auto-title", () => {
 		expect(h.written).toEqual([]);
 		const warnings = h.notices.filter((n) => n.type === "warning");
 		expect(warnings).toHaveLength(1);
-		expect(warnings[0].message).toContain("did not return a usable title");
+		expect(warnings[0].message).toContain("no text at all");
 		expect(warnings[0].message).toContain("/auto-title off");
+	});
+
+	/**
+	 * Each way a model can fail to name a session gets its own notice, so a model
+	 * that keeps calling tools does not read as a server that answers nothing.
+	 */
+	const REPLY_FAILURES: Array<[TitleProblem, string]> = [
+		["empty", "no text at all"],
+		["reasoning-only", "thought without ever writing a title"],
+		["tool-call", "called a tool instead"],
+		["declined", "wrote about the task"],
+		["verbose", "wrote a sentence"],
+		["structured", "markup or JSON"],
+	];
+	for (const [problem, wording] of REPLY_FAILURES) {
+		it(`says which kind of reply failed, when it is ${problem}`, async () => {
+			const h = makeHarness({ generate: async () => ({ title: "", problem }) });
+			await h.dispatch("agent_settled", {});
+			await h.flush();
+
+			const warnings = h.notices.filter((n) => n.type === "warning");
+			expect(warnings).toHaveLength(1);
+			expect(warnings[0].message).toContain(wording);
+		});
+	}
+
+	it("counts two different reply failures as two notices", async () => {
+		const kinds: TitleProblem[] = ["tool-call", "empty"];
+		let launch = 0;
+		const h = makeHarness({
+			generate: async () => ({ title: "", problem: kinds[Math.min(launch++, kinds.length - 1)] }),
+		});
+		for (let i = 0; i < 2; i++) {
+			await h.dispatch("agent_settled", {});
+			await h.flush();
+		}
+
+		const warnings = h.notices.filter((n) => n.type === "warning");
+		expect(warnings).toHaveLength(2);
+		expect(warnings[0].message).toContain("called a tool");
+		expect(warnings[1].message).toContain("no text at all");
 	});
 
 	it("caps launches after errors and reports the failure once", async () => {
@@ -375,7 +440,7 @@ describe("auto-title", () => {
 		vi.useFakeTimers();
 		const h = makeHarness({
 			generate: ({ signal }) =>
-				new Promise<string>((_resolve, reject) => {
+				new Promise<TitleReply>((_resolve, reject) => {
 					signal.addEventListener("abort", () => reject(new Error("aborted")));
 				}),
 		});
@@ -416,7 +481,7 @@ describe("auto-title", () => {
 		// already come back belongs to the session being left, not the one landed in.
 		await h.dispatch("session_start", { reason: "resume" });
 		h.setName(undefined);
-		pending.resolve("Title From The Previous Session");
+		pending.resolve(labelled("Title From The Previous Session"));
 		await h.flush();
 
 		expect(h.written).toEqual([]);
@@ -454,56 +519,29 @@ describe("auto-title", () => {
 		expect(h.written).toEqual(["Rename sessions"]);
 	});
 
-	it("titles from the captured body even when the transcript reads empty", async () => {
+	it("still reports a different failure after one kind has warned", async () => {
+		// The first launch cannot reach the server; the second gets a reply, and that
+		// reply is a tool call. The first warning must not spend the session's only
+		// slot, because the second is the one that describes the actual problem.
+		const kinds: Array<TitleProblem> = ["tool-call"];
+		let launch = 0;
 		const h = makeHarness({
-			conversation: { model: "qwen3", messages: [{ role: "user", content: "rename sessions" }] },
-			entries: [],
+			generate: async () => {
+				launch += 1;
+				if (launch === 1) throw new Error("connect ECONNREFUSED 127.0.0.1:9931");
+				return { title: "", problem: kinds[0] };
+			},
 		});
 
-		await h.dispatch("agent_settled", {});
-		await h.flush();
-
-		// The replay path describes the session by itself, so an unreadable or empty
-		// branch must not hold it back.
-		expect(h.calls).toHaveLength(1);
-		expect(h.written).toEqual(["Qwen3 setup"]);
-	});
-
-	it("warns once when the transcript cannot be read at all", async () => {
-		const h = makeHarness({ branchErrorReads: 4 });
-		for (let i = 0; i < 4; i++) {
+		for (let i = 0; i < 2; i++) {
 			await h.dispatch("agent_settled", {});
 			await h.flush();
 		}
 
-		expect(h.calls).toEqual([]);
-		const warnings = h.notices.filter((n) => n.type === "warning");
-		expect(warnings).toHaveLength(1);
-		expect(warnings[0].message).toContain("could not read the session transcript");
-	});
-
-	it("still reports a different failure after one kind has warned", async () => {
-		// The first settle cannot read the transcript; the second can, and the server
-		// is unreachable. The first warning must not spend the session's only slot,
-		// because the second one is the message a user can act on.
-		const h = makeHarness({
-			branchErrorReads: 1,
-			generate: async () => {
-				throw new Error("connect ECONNREFUSED 127.0.0.1:9931");
-			},
-		});
-
-		await h.dispatch("agent_settled", {});
-		await h.flush();
-		expect(h.calls).toEqual([]);
-
-		await h.dispatch("agent_settled", {});
-		await h.flush();
-
 		const warnings = h.notices.filter((n) => n.type === "warning").map((n) => n.message);
 		expect(warnings).toHaveLength(2);
-		expect(warnings[0]).toContain("could not read the session transcript");
-		expect(warnings[1]).toContain("ECONNREFUSED");
+		expect(warnings[0]).toContain("ECONNREFUSED");
+		expect(warnings[1]).toContain("called a tool");
 	});
 
 	it("titles a session that already settled when the toggle comes back on", async () => {
@@ -547,16 +585,11 @@ describe("auto-title", () => {
 			messages: [
 				{ role: "system", content: "pi" },
 				{ role: "user", content: "rename sessions" },
+				{ role: "assistant", content: [{ type: "text", text: "Final answer here." }] },
 			],
 			tools: [],
 		};
-		const h = makeHarness({
-			conversation,
-			entries: [
-				...DEFAULT_ENTRIES,
-				{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "Final answer here." }] } },
-			],
-		});
+		const h = makeHarness({ conversation });
 
 		await h.dispatch("agent_settled", {});
 		await h.flush();
@@ -588,6 +621,35 @@ describe("auto-title", () => {
 		await h.flush();
 
 		expect(h.calls[0].endpoint.url).toBe("http://127.0.0.1:9931/v1/chat/completions");
+	});
+
+	it("adds /v1 when the base names the server root instead of the API root", async () => {
+		// pi hands us the OpenAI-compatible root, which for a llama.cpp server ends at
+		// `/v1`. A hand-written model entry that names the server root instead would
+		// otherwise get a path no server serves, and a failure notice that names none
+		// of it.
+		const h = makeHarness({ auth: { apiKey: "sk-test", baseUrl: "http://127.0.0.1:9931" } });
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+
+		expect(h.calls[0].endpoint.url).toBe("http://127.0.0.1:9931/v1/chat/completions");
+	});
+
+	it("re-arms when the session name is cleared", async () => {
+		const h = makeHarness();
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.written).toEqual(["Qwen3 setup"]);
+
+		// The user clears the name. There is no name of theirs left to protect, so the
+		// session is titlable again on the next settled turn.
+		h.setName(undefined);
+		await h.dispatch("session_info_changed", { name: undefined });
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+
+		expect(h.calls).toHaveLength(2);
+		expect(h.written).toEqual(["Qwen3 setup", "Qwen3 setup"]);
 	});
 
 	it("warns when the provider has no endpoint or credential", async () => {
@@ -665,16 +727,37 @@ describe("auto-title now", () => {
 	});
 
 	it("asks again after an automatic title already landed", async () => {
-		const h = manualHarness();
+		let launches = 0;
+		const h = manualHarness({
+			generate: async () => {
+				launches += 1;
+				return labelled(launches === 1 ? "Old label" : "Qwen3 setup");
+			},
+		});
 		await h.dispatch("agent_settled", {});
 		await h.flush();
-		expect(h.written).toEqual(["Qwen3 setup"]);
+		expect(h.written).toEqual(["Old label"]);
 
 		await h.command("now");
 		await h.flush();
 
 		expect(h.calls).toHaveLength(2);
-		expect(h.written).toEqual(["Qwen3 setup", "Qwen3 setup"]);
+		expect(h.written).toEqual(["Old label", "Qwen3 setup"]);
+	});
+
+	it("writes nothing when the model agrees with the label it was given", async () => {
+		// Pi appends a `session_info` entry per write and pi web repaints the row for
+		// each one, so a rename to the same string is a side effect for no change.
+		const h = manualHarness({ name: "Qwen3 setup" });
+
+		await h.command("now");
+		await h.flush();
+
+		expect(h.calls).toHaveLength(1);
+		expect(h.written).toEqual([]);
+		expect(h.sessionName).toBe("Qwen3 setup");
+		expect(h.notices.at(-1)?.message).toContain("still");
+		expect(h.notices.at(-1)?.type).toBe("info");
 	});
 
 	it("asks anyway when the session is marked manual", async () => {
@@ -718,7 +801,7 @@ describe("auto-title now", () => {
 	it("asks after the automatic path spent its whole launch budget", async () => {
 		// TITLE_MAX_LAUNCHES stops a loop this package starts itself. A request the
 		// user typed is not that loop.
-		const h = manualHarness({ generate: async () => "" });
+		const h = manualHarness({ generate: async () => ({ title: "", problem: "empty" as TitleProblem }) });
 		for (let i = 0; i < TITLE_MAX_LAUNCHES; i++) {
 			await h.dispatch("agent_settled", {});
 			await h.flush();
@@ -758,10 +841,10 @@ describe("auto-title now", () => {
 	});
 
 	it("refuses without a captured body, and spends no budget doing it", async () => {
-		// A resumed session has no capture yet. The fallback body would evict the
-		// session's cache and describe only its first turn, so the honest answer is a
-		// refusal, and it must not eat one of the automatic path's attempts.
-		const h = makeHarness();
+		// A resumed session has no capture yet. A prompt written from scratch would
+		// evict the session's cache and describe only its first turn, so the honest
+		// answer is a refusal, and it must not eat one of the automatic path's attempts.
+		const h = makeHarness({ noConversation: true });
 
 		await h.command("now");
 		await h.flush();
@@ -773,9 +856,15 @@ describe("auto-title now", () => {
 		// A refusal that does not say what to do about it is a dead end.
 		expect(h.notices[0].message).toContain("/auto-title now");
 
-		await h.dispatch("agent_settled", {});
-		await h.flush();
-		expect(h.calls).toHaveLength(1);
+		// The automatic path is held by the same rule, and the refusal it makes is
+		// the once-per-session kind, not a notice every settled turn.
+		for (let i = 0; i < 2; i++) {
+			await h.dispatch("agent_settled", {});
+			await h.flush();
+		}
+		expect(h.calls).toEqual([]);
+		expect(h.notices).toHaveLength(2);
+		expect(h.notices[1].message).toContain("no request to replay");
 	});
 
 	it("reports a manual failure every time, without the stop-trying tail", async () => {
@@ -799,6 +888,30 @@ describe("auto-title now", () => {
 		expect(h.notices.every((n) => !n.message.includes("/auto-title off"))).toBe(true);
 	});
 
+	it("reports a manual request that outlives its own deadline", async () => {
+		// The automatic path has a deadline test; the manual one needs its own,
+		// because a request the user is waiting on must not sit there silently. A
+		// measured `now` against the local server has taken over two minutes, so the
+		// deadline is not theoretical.
+		vi.useFakeTimers();
+		const h = manualHarness({
+			generate: ({ signal }) =>
+				new Promise<TitleReply>((_resolve, reject) => {
+					signal.addEventListener("abort", () => reject(new Error("aborted")));
+				}),
+		});
+
+		await h.command("now");
+		await vi.advanceTimersByTimeAsync(TITLE_TIMEOUT_MS);
+		await h.flush();
+
+		expect(h.written).toEqual([]);
+		const failures = h.notices.filter((n) => n.type === "error");
+		expect(failures).toHaveLength(1);
+		expect(failures[0].message).toContain("timed out");
+		expect(h.notices.every((n) => !n.message.includes("/auto-title off"))).toBe(true);
+	});
+
 	it("names nothing when the reply arrives after the session switched", async () => {
 		const pending = deferred();
 		const h = manualHarness({ generate: () => pending.promise });
@@ -806,7 +919,7 @@ describe("auto-title now", () => {
 		await h.command("now");
 		await h.dispatch("session_start", { reason: "resume" });
 		h.setName(undefined);
-		pending.resolve("Title From The Previous Session");
+		pending.resolve(labelled("Title From The Previous Session"));
 		await h.flush();
 
 		expect(h.written).toEqual([]);
@@ -824,7 +937,7 @@ describe("auto-title now", () => {
 		// that exists to replace their name: the one they typed while we were asking is
 		// newer than the one we are about to write.
 		h.setName("What I called it while you were asking");
-		pending.resolve("Qwen3 setup");
+		pending.resolve(labelled("Qwen3 setup"));
 		await h.flush();
 
 		expect(h.written).toEqual([]);
@@ -838,7 +951,7 @@ describe("auto-title now", () => {
 		await h.command("now");
 		// The session still carries the label we started with, so nothing has taken
 		// over and the reply may land. Only a *different* name counts as a takeover.
-		pending.resolve("Qwen3 setup");
+		pending.resolve(labelled("Qwen3 setup"));
 		await h.flush();
 
 		expect(h.written).toEqual(["Qwen3 setup"]);
@@ -851,7 +964,7 @@ describe("auto-title now", () => {
 
 		await h.command("now");
 		await h.dispatch("turn_start", {});
-		pending.resolve("Stale title");
+		pending.resolve(labelled("Stale title"));
 		await h.flush();
 
 		expect(h.written).toEqual([]);
@@ -861,7 +974,7 @@ describe("auto-title now", () => {
 	it("does not hand the automatic path a launch it never spent", async () => {
 		// Three automatic attempts are spent. A manual request was never charged, so
 		// cancelling it must not hand back a fourth attempt.
-		const h = manualHarness({ generate: async () => "" });
+		const h = manualHarness({ generate: async () => ({ title: "", problem: "empty" as TitleProblem }) });
 		for (let i = 0; i < TITLE_MAX_LAUNCHES; i++) {
 			await h.dispatch("agent_settled", {});
 			await h.flush();
@@ -872,7 +985,7 @@ describe("auto-title now", () => {
 		h.setGenerate(() => pending.promise);
 		await h.command("now");
 		await h.dispatch("turn_start", {});
-		pending.resolve("Stale title");
+		pending.resolve(labelled("Stale title"));
 		await h.flush();
 
 		await h.dispatch("agent_settled", {});
@@ -888,12 +1001,263 @@ describe("auto-title now", () => {
 		expect(h.written).toEqual(["Qwen3 setup"]);
 
 		// The echo of our own write must not read as a takeover, and the session must
-		// be finished: `titled` is what the echo guard in `session_info_changed` uses.
+		// be finished for the automatic path: `ownedName` is what the echo guard in
+		// `session_info_changed` uses.
 		await h.dispatch("session_info_changed", { name: "Qwen3 setup" });
 		await h.dispatch("agent_settled", {});
 		await h.flush();
 
 		expect(h.calls).toHaveLength(1);
 		expect(h.written).toEqual(["Qwen3 setup"]);
+	});
+});
+
+// --- ownership and context overflow ---------------------------------------
+
+describe("auto-title ownership", () => {
+	const CONVERSATION: ChatBody = {
+		model: "qwen3",
+		messages: [
+			{ role: "system", content: "pi" },
+			{ role: "user", content: "rename sessions" },
+		],
+	};
+
+	const titled = () => {
+		const h = makeHarness({ conversation: CONVERSATION });
+		return h;
+	};
+
+	it("treats the string we wrote as our own echo, even on a later request", async () => {
+		const h = titled();
+		await h.command("now");
+		await h.flush();
+		expect(h.written).toEqual(["Qwen3 setup"]);
+
+		// A flag that only says "we wrote something" cannot express this: after a
+		// relabel there are two names in play, and the one we wrote is still ours.
+		const pending = deferred();
+		h.setGenerate(() => pending.promise);
+		await h.command("now");
+		await h.dispatch("session_info_changed", { name: "Qwen3 setup" });
+		pending.resolve(labelled("Fresh label"));
+		await h.flush();
+
+		expect(h.written).toEqual(["Qwen3 setup", "Fresh label"]);
+	});
+
+	it("treats any other name as a takeover that shuts the automatic path", async () => {
+		const h = titled();
+		await h.command("now");
+		await h.flush();
+
+		await h.dispatch("session_info_changed", { name: "Something someone else typed" });
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toHaveLength(1);
+
+		// Taking over shuts the path this package starts by itself, not the one the
+		// user starts: `/auto-title now` still goes through.
+		await h.command("now");
+		await h.flush();
+		expect(h.calls).toHaveLength(2);
+	});
+
+	it("forgets what it owned when the session changes", async () => {
+		const h = titled();
+		await h.command("now");
+		await h.flush();
+		expect(h.written).toEqual(["Qwen3 setup"]);
+
+		// A resumed session is a new one as far as ownership goes: nothing carried
+		// over from the previous process is ours.
+		await h.dispatch("session_start", { reason: "resume" });
+		h.setName(undefined);
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toHaveLength(2);
+		expect(h.written).toEqual(["Qwen3 setup", "Qwen3 setup"]);
+
+		// A fork inherits its parent's name, and that name is not ours, so it stays
+		// alone from here.
+		await h.dispatch("session_start", { reason: "fork" });
+		h.setName("Qwen3 setup");
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toHaveLength(2);
+		expect(h.written).toEqual(["Qwen3 setup", "Qwen3 setup"]);
+	});
+});
+
+describe("auto-title context overflow", () => {
+	const OVERFLOW = new Error(
+		'HTTP 400: {"error":{"message":"The request exceeds the available context size. Try increasing the context size or adding a slot with more memory","type":"fail_stream","code":400}}',
+	);
+	const overflowing = () => {
+		const h = makeHarness({
+			conversation: {
+				model: "qwen3",
+				messages: [{ role: "user", content: "a very long session" }],
+			},
+			generate: async () => {
+				throw OVERFLOW;
+			},
+		});
+		return h;
+	};
+
+	it("reports it once and stops asking, rather than burning every later launch", async () => {
+		const h = overflowing();
+		for (let i = 0; i < TITLE_MAX_LAUNCHES; i++) {
+			await h.dispatch("agent_settled", {});
+			await h.flush();
+		}
+
+		// The session is the problem, so three doomed requests is three wasted server
+		// slots for a label that will never arrive.
+		expect(h.calls).toHaveLength(1);
+		const warnings = h.notices.filter((n) => n.type === "warning");
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0].message).toContain("no longer fits the server's context");
+	});
+
+	it("reports the failure to the user who asked, and refuses after it", async () => {
+		const h = overflowing();
+
+		await h.command("now");
+		await h.flush();
+		await h.command("now");
+		await h.flush();
+
+		expect(h.calls).toHaveLength(1);
+		expect(h.notices[0].type).toBe("error");
+		expect(h.notices[0].message).toContain("exceeds the available context size");
+		expect(h.notices[1].type).toBe("warning");
+		expect(h.notices[1].message).toContain("no longer fits the server's context");
+	});
+
+	it("blocks the manual path too when the automatic one found it", async () => {
+		const h = overflowing();
+
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toHaveLength(1);
+
+		await h.command("now");
+		await h.flush();
+		expect(h.calls).toHaveLength(1);
+		expect(h.notices.at(-1)?.type).toBe("warning");
+	});
+
+	it("keeps trying after a failure that is not an overflow", async () => {
+		const h = makeHarness({
+			conversation: { model: "qwen3", messages: [{ role: "user", content: "hello" }] },
+			generate: async () => {
+				throw new Error("HTTP 503: the server is busy");
+			},
+		});
+
+		for (let i = 0; i < TITLE_MAX_LAUNCHES; i++) {
+			await h.dispatch("agent_settled", {});
+			await h.flush();
+		}
+
+		expect(h.calls).toHaveLength(TITLE_MAX_LAUNCHES);
+		expect(h.notices.filter((n) => n.type === "warning")).toHaveLength(1);
+	});
+});
+
+// --- the request ladder -----------------------------------------------------
+
+describe("generateTitleWithModel", () => {
+	const MODEL = { id: "qwen3-current", provider: "local" } as unknown as TitleRequest["model"];
+	const ENDPOINT: TitleEndpoint = { url: "http://127.0.0.1:9931/v1/chat/completions", headers: {} };
+	// The captured body names an older model on purpose: the request must go out
+	// under the model the session is on now.
+	const CONVERSATION: ChatBody = {
+		model: "qwen3-old",
+		messages: [{ role: "user", content: "rename sessions" }],
+		max_completion_tokens: 8192,
+		reasoning_effort: "medium",
+	};
+
+	const answered = (message: Record<string, unknown>, finishReason = "stop") =>
+		JSON.stringify({ choices: [{ message, finish_reason: finishReason }] });
+
+	/** Answers `replies` in order, and records every body that was sent. */
+	function stubServer(replies: string[], onFirstRequest?: () => void) {
+		const bodies: string[] = [];
+		vi.stubGlobal("fetch", async (_url: unknown, init: RequestInit) => {
+			bodies.push(String(init.body));
+			if (bodies.length === 1) onFirstRequest?.();
+			return new Response(replies.shift() ?? "{}");
+		});
+		return bodies;
+	}
+
+	const request = (signal: AbortSignal): TitleRequest => ({
+		model: MODEL,
+		endpoint: ENDPOINT,
+		conversation: CONVERSATION,
+		signal,
+	});
+
+	it("asks once when the first answer is a title", async () => {
+		const bodies = stubServer([answered({ content: "Rename sessions" })]);
+
+		const reply = await generateTitleWithModel(request(new AbortController().signal));
+
+		expect(reply).toEqual({ title: "Rename sessions", problem: undefined });
+		expect(bodies).toHaveLength(1);
+	});
+
+	it("asks a second time, in the retry wording, when the first answer was a tool call", async () => {
+		const bodies = stubServer([
+			answered({ content: null, tool_calls: [{ id: "1" }] }, "tool_calls"),
+			answered({ content: "Rename sessions" }),
+		]);
+
+		const reply = await generateTitleWithModel(request(new AbortController().signal));
+
+		expect(reply).toEqual({ title: "Rename sessions", problem: undefined });
+		expect(bodies).toHaveLength(2);
+		expect(bodies[0]).toContain("generate a title");
+		expect(bodies[1]).toContain("Do not call any tool");
+		// Both attempts continue the same conversation, which is what keeps the
+		// second one on the server's cached prefix.
+		expect(bodies[1]).toContain("rename sessions");
+		expect(bodies[1]).toContain('"reasoning_effort":"medium"');
+	});
+
+	it("reports the second failure when both attempts fail", async () => {
+		const bodies = stubServer([
+			answered({ content: "" }),
+			answered({ content: null, tool_calls: [{ id: "1" }] }, "tool_calls"),
+		]);
+
+		const reply = await generateTitleWithModel(request(new AbortController().signal));
+
+		// The last attempt is the one whose shape the notice describes.
+		expect(reply.problem).toBe("tool-call");
+		expect(bodies).toHaveLength(2);
+	});
+
+	it("does not start a second request once the launch has been cancelled", async () => {
+		const controller = new AbortController();
+		const bodies = stubServer([answered({ content: "" })], () => controller.abort());
+
+		const reply = await generateTitleWithModel(request(controller.signal));
+
+		expect(reply.problem).toBe("empty");
+		expect(bodies).toHaveLength(1);
+	});
+
+	it("sends the model the session is on, not the one the capture came from", async () => {
+		const bodies = stubServer([answered({ content: "Rename sessions" })]);
+
+		await generateTitleWithModel(request(new AbortController().signal));
+
+		expect(bodies[0]).toContain('"model":"qwen3-current"');
+		expect(bodies[0]).not.toContain("qwen3-old");
 	});
 });

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readAutoTitle, settingsPath } from "../src/title-settings";
+import type { TitleReply } from "../src/title";
 import type {
 	AssistantMessageEventStream,
 	TranscriptContext,
@@ -74,6 +75,21 @@ function makeFakePi() {
 			},
 			set,
 		},
+	};
+}
+
+/** A generator result that says the model answered with `title`. */
+const titled = (title: string): TitleReply => ({ title, problem: undefined });
+
+/** A captured agent request body, the shape `before_provider_request` carries. */
+function capturedBody(content: string) {
+	return {
+		model: "qwen",
+		messages: [
+			{ role: "system", content: "pi" },
+			{ role: "user", content },
+		],
+		stream: true,
 	};
 }
 
@@ -327,15 +343,50 @@ describe("extension entry", () => {
 			isAutoTitleEnabled: () => true,
 			generateTitle: async (request) => {
 				requested.push({ provider: request.model.provider });
-				return "Rename sessions";
+				return titled("Rename sessions");
 			},
 		})(pi);
 
+		// A turn has to have run for there to be a conversation to describe.
+		await emit(
+			"before_provider_request",
+			{ type: "before_provider_request", payload: capturedBody("rename sessions") },
+			{ model: { provider: "local" } },
+		);
 		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
 		await flush();
 
 		expect(requested.map((r) => r.provider)).toEqual(["local"]);
 		expect(session.set).toEqual(["Rename sessions"]);
+	});
+
+	it("will not name a session that has no captured request", async () => {
+		const requested: string[] = [];
+		const notices: Array<{ message: string }> = [];
+		const { pi, emit, session } = makeFakePi();
+		createEntry({
+			projectSettings: () => null,
+			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
+			env: {},
+			isAutoTitleEnabled: () => true,
+			generateTitle: async (request) => {
+				requested.push(request.model.provider);
+				return titled("Should not happen");
+			},
+		})(pi);
+
+		// A resumed session, settled, with nothing replayed yet. Writing a prompt from
+		// scratch would evict the session's cache, so this must be a refusal.
+		const ctx = {
+			...autoTitleCtx("local", []),
+			ui: { notify: (message: string) => notices.push({ message }) },
+		};
+		await emit("agent_settled", { aborted: false }, ctx);
+		await flush();
+
+		expect(requested).toEqual([]);
+		expect(session.set).toEqual([]);
+		expect(notices[0]?.message).toContain("no request to replay");
 	});
 
 	it("does not auto-title a session on a provider outside the resolved set", async () => {
@@ -348,7 +399,7 @@ describe("extension entry", () => {
 			isAutoTitleEnabled: () => true,
 			generateTitle: async (request) => {
 				requested.push(request.model.provider);
-				return "Should not happen";
+				return titled("Should not happen");
 			},
 		})(pi);
 
@@ -376,7 +427,7 @@ describe("extension entry", () => {
 			},
 			generateTitle: async (request) => {
 				requested.push(request.model.provider);
-				return "Rename sessions";
+				return titled("Rename sessions");
 			},
 		})(pi);
 
@@ -406,23 +457,13 @@ describe("extension entry", () => {
 			isAutoTitleEnabled: () => true,
 			generateTitle: async (request) => {
 				seen.push(request.conversation);
-				return "Rename sessions";
+				return titled("Rename sessions");
 			},
 		})(pi);
 
 		const captured = await emit(
 			"before_provider_request",
-			{
-				type: "before_provider_request",
-				payload: {
-					model: "qwen",
-					messages: [
-						{ role: "system", content: "pi" },
-						{ role: "user", content: "rename sessions" },
-					],
-					stream: true,
-				},
-			},
+			{ type: "before_provider_request", payload: capturedBody("rename sessions") },
 			{ model: { provider: "local" } },
 		);
 		// The same handler still scopes `return_progress`.
@@ -432,14 +473,17 @@ describe("extension entry", () => {
 		await flush();
 		expect(seen[0]).toMatchObject({ model: "qwen" });
 		expect((seen[0] as { messages: unknown[] }).messages).toHaveLength(2);
+		expect(session.set).toEqual(["Rename sessions"]);
 
-		// `/new`: fresh session, and no replay of the previous one's transcript.
+		// `/new`: fresh session, and nothing left to replay. Titling from a body that
+		// belonged to the previous session would describe a conversation the user no
+		// longer has, so the entry asks for nothing.
 		await emit("session_start", { reason: "new" }, autoTitleCtx("local", []));
 		session.setName(undefined);
 		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
 		await flush();
-		expect(seen[1]).toBeUndefined();
-		expect(session.set).toEqual(["Rename sessions", "Rename sessions"]);
+		expect(seen).toHaveLength(1);
+		expect(session.set).toEqual(["Rename sessions"]);
 	});
 
 	it("drops the captured body when the user rewinds the session tree", async () => {
@@ -452,18 +496,18 @@ describe("extension entry", () => {
 			isAutoTitleEnabled: () => true,
 			generateTitle: async (request) => {
 				seen.push(request.conversation);
-				return "Rename sessions";
+				return titled("Rename sessions");
 			},
 		})(pi);
 
 		await emit(
 			"before_provider_request",
-			{
-				type: "before_provider_request",
-				payload: { model: "qwen", messages: [{ role: "user", content: "a branch the user will leave" }], stream: true },
-			},
+			{ type: "before_provider_request", payload: capturedBody("a branch the user will leave") },
 			{ model: { provider: "local" } },
 		);
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await flush();
+		expect(seen).toHaveLength(1);
 
 		// A rewind leaves the branch that body belonged to. Replaying it would title
 		// from a conversation the user discarded, and evict the prefix the branch
@@ -473,7 +517,46 @@ describe("extension entry", () => {
 		await flush();
 
 		expect(seen).toHaveLength(1);
-		expect(seen[0]).toBeUndefined();
+		expect(session.set).toEqual(["Rename sessions"]);
+	});
+
+	it("drops the captured body when the session changes model", async () => {
+		const seen: Array<Record<string, unknown> | undefined> = [];
+		const { pi, emit, session } = makeFakePi();
+		createEntry({
+			projectSettings: () => null,
+			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
+			env: {},
+			isAutoTitleEnabled: () => true,
+			generateTitle: async (request) => {
+				seen.push(request.conversation);
+				return titled("Rename sessions");
+			},
+		})(pi);
+
+		await emit(
+			"before_provider_request",
+			{ type: "before_provider_request", payload: capturedBody("a turn taken on the old model") },
+			{ model: { provider: "local" } },
+		);
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await flush();
+		expect(seen).toHaveLength(1);
+
+		// `/model` changes the model without changing the conversation. The captured
+		// body still names the model the user left, and that id goes to the server:
+		// on a one-model router the answer is loading the old model and evicting the
+		// one the session is using. Different model also means a different KV cache,
+		// so there is no prefix left for a replay to protect.
+		await emit(
+			"model_select",
+			{ type: "model_select", model: { id: "other", provider: "local" }, previousModel: undefined, source: "set" },
+			autoTitleCtx("local", []),
+		);
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await flush();
+
+		expect(seen).toHaveLength(1);
 		expect(session.set).toEqual(["Rename sessions"]);
 	});
 
@@ -487,18 +570,18 @@ describe("extension entry", () => {
 			isAutoTitleEnabled: () => true,
 			generateTitle: async (request) => {
 				seen.push(request.conversation);
-				return "Rename sessions";
+				return titled("Rename sessions");
 			},
 		})(pi);
 
 		await emit(
 			"before_provider_request",
-			{
-				type: "before_provider_request",
-				payload: { model: "qwen", messages: [{ role: "user", content: "a transcript about to be summarized" }], stream: true },
-			},
+			{ type: "before_provider_request", payload: capturedBody("a transcript about to be summarized") },
 			{ model: { provider: "local" } },
 		);
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await flush();
+		expect(seen).toHaveLength(1);
 
 		// Compaction rewrites the branch. The body captured before it belongs to a
 		// transcript the session no longer has, and replaying it evicts the
@@ -512,7 +595,6 @@ describe("extension entry", () => {
 		await flush();
 
 		expect(seen).toHaveLength(1);
-		expect(seen[0]).toBeUndefined();
 		expect(session.set).toEqual(["Rename sessions"]);
 	});
 
