@@ -24,11 +24,9 @@
 
 ### Dependencies
 
-- Pi `>=1.0.2` is required, was `>=0.84.0`. Development dependencies pinned to 1.6.1.
-- `engines.node >=22.19.0`, Pi's own floor.
-- The README asks for pi-llama-cpp `>=0.17.0`; older versions default to port 8080 and need an
-  explicit server URL.
-- pi-llama-cpp `>=0.17.0` is declared an optional peer dependency, so npm users are told about it.
+- Bumped Pi requirement to `>=1.0.2`.
+- Added `pi-llama-cpp >=0.17.0` as an optional peer dependency.
+- Updated Node.js engine requirement to `>=22.19.0`.
 
 ## [0.1.1] - 2026-08-30
 
