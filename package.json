@@ -39,8 +39,8 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": ">=1.0.2",
-    "@earendil-works/pi-coding-agent": ">=1.0.2",
-    "pi-llama-cpp": ">=0.17.0"
+    "@earendil-works/pi-coding-agent": ">=1.5.0",
+    "pi-llama-cpp": ">=0.23.2"
   },
   "peerDependenciesMeta": {
     "pi-llama-cpp": {
@@ -48,8 +48,8 @@
     }
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.6.1",
-    "@earendil-works/pi-coding-agent": "1.6.1",
+    "@earendil-works/pi-ai": "^1.7.0",
+    "@earendil-works/pi-coding-agent": "^1.7.0",
     "@types/node": "^26.2.0",
     "typescript": "^5.9.3",
     "vitest": "^4.1.11"

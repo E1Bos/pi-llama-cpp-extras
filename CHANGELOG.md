@@ -24,8 +24,9 @@
 
 ### Dependencies
 
-- Bumped Pi requirement to `>=1.0.2`.
-- Added `pi-llama-cpp >=0.17.0` as an optional peer dependency.
+- Bumped the Pi requirement to `>=1.5.0`.
+- Added `pi-llama-cpp >=0.23.2` as an optional peer dependency.
+- Updated dev dependencies to `@earendil-works/pi-ai` / `@earendil-works/pi-coding-agent` `^1.7.0`.
 - Updated Node.js engine requirement to `>=22.19.0`.
 
 ## [0.1.1] - 2026-08-30
