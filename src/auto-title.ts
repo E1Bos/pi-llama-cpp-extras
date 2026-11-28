@@ -12,6 +12,12 @@
  * to one of the llama.cpp providers this package resolved. The request itself is
  * assembled and sent in `title-request.ts`.
  *
+ * `/auto-title now` runs the same request by hand and drops four of those gates:
+ * the toggle, the existing name, `titled`/`manual`, and the launch budget, all
+ * of which exist to stop this package pestering a user who just asked. What
+ * stays is `hasUI`, `isIdle`, one request at a time, and a refusal where the
+ * automatic path would have returned silently. See `titleNow`.
+ *
  * Scripted runs (`pi --print`, `--mode json`) are left alone. They are usually
  * non-interactive, their sessions are often throwaway, and naming them spends
  * the same GPU time as titling something a person is looking at.
@@ -105,7 +111,7 @@ export interface AutoTitleDeps {
 }
 
 interface SessionState {
-	/** Requests started for this session, capped by TITLE_MAX_LAUNCHES. */
+	/** Automatic requests started, capped by TITLE_MAX_LAUNCHES. Manual ones never count. */
 	launches: number;
 	/** Failure kinds already reported; a broken server should not warn per turn. */
 	warnedAbout: Set<WarnKind>;
@@ -113,8 +119,39 @@ interface SessionState {
 	titled: boolean;
 	/** The name is or became somebody else's. */
 	manual: boolean;
-	inflight: AbortController | undefined;
+	inflight: InFlight | undefined;
 }
+
+interface InFlight {
+	controller: AbortController;
+	/** True when the user asked for this request by hand with `/auto-title now`. */
+	manual: boolean;
+}
+
+/**
+ * Which path started a request. `auto` is `agent_settled` doing its job and
+ * stays inside every gate. `manual` is `/auto-title now`: the user asked, so the
+ * gates that exist to stop this package from pestering them step aside, and the
+ * silence the automatic path is allowed to keep does not apply.
+ */
+type LaunchMode = "auto" | "manual";
+
+interface Launch {
+	mode: LaunchMode;
+	/**
+	 * The session's name when we set off. A different name when the reply lands
+	 * means somebody renamed it while we were asking, and their name wins. For the
+	 * automatic path this is always `undefined`, which makes that rule the same
+	 * "an existing name beats ours" guarantee this module has always had.
+	 */
+	nameAtLaunch: string | undefined;
+}
+
+/** The automatic path always starts from an unnamed session; `maybeTitle` refuses otherwise. */
+const AUTO_LAUNCH: Launch = { mode: "auto", nameAtLaunch: undefined };
+
+/** Subcommands `/auto-title` takes, in the order both the usage notice and completion list them. */
+const SUBCOMMANDS = ["on", "off", "status", "now"] as const;
 
 function freshState(): SessionState {
 	return {
@@ -124,6 +161,11 @@ function freshState(): SessionState {
 		manual: false,
 		inflight: undefined,
 	};
+}
+
+/** A title quoted the way a notice should show one, clipped so a long name cannot blow up a line. */
+function quoted(text: string): string {
+	return `"${clipText(text)}"`;
 }
 
 /**
@@ -167,14 +209,23 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 		 * Abandon the request in flight. `giveLaunchBack` returns it to the
 		 * budget, which is what a cancel caused by the user starting work
 		 * deserves; a session switch or a manual rename is not a retry reason.
+		 * `ctx` is passed only by the cancels the user caused, so the notice about a
+		 * hand-requested title being dropped lands where they can see it and nowhere else.
 		 */
-		const abortInflight = (giveLaunchBack: boolean): void => {
+		const abortInflight = (giveLaunchBack: boolean, ctx?: ExtensionContext): void => {
 			epoch += 1;
 			const inflight = state.inflight;
 			if (!inflight) return;
 			state.inflight = undefined;
-			inflight.abort();
-			if (giveLaunchBack && state.launches > 0) state.launches -= 1;
+			inflight.controller.abort();
+			if (!giveLaunchBack) return;
+			// Only an automatic launch was ever charged to the budget, so only an
+			// automatic launch may hand one back. Refunding a manual request would
+			// quietly raise the automatic path's ceiling by one per cancel.
+			if (!inflight.manual && state.launches > 0) state.launches -= 1;
+			if (inflight.manual) {
+				ctx?.ui?.notify("auto-title: your title request was cancelled by a new turn.", "info");
+			}
 		};
 
 		const warn = (ctx: ExtensionContext, kind: WarnKind, reason: string): void => {
@@ -221,21 +272,41 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 			return endpointFor(base, auth);
 		};
 
-		const runRequest = async (ctx: ExtensionContext, model: Model<Api>, turns: FirstTurnTexts) => {
+		const runRequest = async (
+			ctx: ExtensionContext,
+			model: Model<Api>,
+			turns: FirstTurnTexts,
+			launch: Launch,
+		) => {
 			const controller = new AbortController();
 			const epochAtLaunch = epoch;
+			const manual = launch.mode === "manual";
 			let timedOut = false;
-			state.launches += 1;
-			state.inflight = controller;
+			// A manual launch is neither checked against nor counted in the budget.
+			// TITLE_MAX_LAUNCHES exists to stop a loop this package starts itself.
+			if (!manual) state.launches += 1;
+			state.inflight = { controller, manual };
 			const timer = setTimeout(() => {
 				timedOut = true;
 				controller.abort();
 			}, TITLE_TIMEOUT_MS);
 
+			/**
+			 * Report trouble. The automatic path uses the once-per-kind budget so a dead
+			 * server cannot warn every turn. A manual request bypasses it: a second
+			 * `/auto-title now` must report as loudly as the first, and `warn`'s "use
+			 * /auto-title off to stop trying" is advice about something the user just asked
+			 * for.
+			 */
+			const report = (kind: WarnKind, reason: string): void => {
+				if (manual) ctx.ui?.notify(`auto-title: ${clipText(reason)}`, "error");
+				else warn(ctx, kind, reason);
+			};
+
 			try {
 				const endpoint = await resolveEndpoint(ctx, model);
 				if (!endpoint) {
-					warn(ctx, "endpoint", `no endpoint or credential for provider "${model.provider}"`);
+					report("endpoint", `no endpoint or credential for provider "${model.provider}"`);
 					return;
 				}
 				const title = await generate({
@@ -249,18 +320,36 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 				// budget, or by a session switch, which moved `epoch` without touching
 				// the new `state`. Either way this reply belongs to another session.
 				if (epochAtLaunch !== epoch) return;
-				if (state.manual) return;
-				if (!title) {
-					warn(ctx, "empty-reply", "the model did not return a usable title");
-					return;
-				}
-				// Re-read: the user may have named the session while we were asking.
-				if (pi.getSessionName() !== undefined) {
+				// Re-read: the name we set out from is the only name we may replace. A
+				// rename that landed while we were asking still wins, and for a manual
+				// relabel that check ignores the name we are about to overwrite.
+				if (pi.getSessionName() !== launch.nameAtLaunch) {
 					state.manual = true;
 					return;
 				}
+				if (!manual && state.manual) return;
+				if (!title) {
+					report("empty-reply", "the model did not return a usable title");
+					return;
+				}
+				// `titled` before the write, so the `session_info_changed` echo of our own
+				// rename hits that handler's `state.titled` guard instead of marking the
+				// session manual. Same order for a relabel, which needs it even more: the
+				// session is already named, so any echo that misses the guard reads as a
+				// takeover and would stop every later title.
 				state.titled = true;
 				pi.setSessionName(title);
+				if (manual) {
+					// Read as a rename, not a status: the old label comes first, so one the
+					// user liked can be retyped from the notice.
+					const old = launch.nameAtLaunch;
+					ctx.ui?.notify(
+						old
+							? `auto-title: renamed ${quoted(old)} → ${quoted(title)}`
+							: `auto-title: named the session ${quoted(title)}`,
+						"info",
+					);
+				}
 			} catch (error) {
 				if (epochAtLaunch !== epoch) return;
 				// Our own deadline is not necessarily the binding one: the request goes
@@ -271,10 +360,10 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 					: error instanceof Error
 						? error.message
 						: String(error);
-				warn(ctx, "request-failed", reason);
+				report("request-failed", reason);
 			} finally {
 				clearTimeout(timer);
-				if (state.inflight === controller) state.inflight = undefined;
+				if (state.inflight?.controller === controller) state.inflight = undefined;
 			}
 		};
 
@@ -295,7 +384,7 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 			// The replay path describes the session by replaying the body pi already
 			// sent, so it needs no transcript of its own; only the fallback reads one.
 			if (conversationOf()) {
-				void runRequest(ctx, model, NO_TURNS);
+				void runRequest(ctx, model, NO_TURNS, AUTO_LAUNCH);
 				return;
 			}
 			const turns = readTurns(ctx);
@@ -304,7 +393,56 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 				return;
 			}
 			if (!turns.prompt) return;
-			void runRequest(ctx, model, turns);
+			void runRequest(ctx, model, turns, AUTO_LAUNCH);
+		};
+
+		/**
+		 * `/auto-title now`: ask for a fresh label for the session the user is in, right
+		 * now, and rename it with the answer.
+		 *
+		 * Four gates from the automatic path are dropped, because every one of them
+		 * exists to stop this package pestering someone who has just asked: the toggle,
+		 * the existing name, `titled`/`manual`, and the launch budget. `isIdle` and
+		 * `inflight` stay and matter most here: these servers serialise request slots, and
+		 * Pi runs extension commands immediately even while a turn is streaming, so an
+		 * unchecked `now` would queue in front of the user's own answer.
+		 *
+		 * Replay-only. Without a captured request body there is no safe question to ask:
+		 * the fallback body opens a fresh conversation, which is the unrelated request
+		 * measured at a full re-prefill of the session (`title-request.ts`), and it
+		 * describes only the first turn, so it would label a drifted session with the
+		 * turn that drifted away from. Refusing and asking for one message first is the
+		 * cheaper mistake.
+		 */
+		const titleNow = (ctx: ExtensionCommandContext): void => {
+			if (state.inflight) {
+				ctx.ui?.notify("auto-title: a title request is already running.", "info");
+				return;
+			}
+			if (!ctx.hasUI) return;
+			if (!ctx.isIdle()) {
+				ctx.ui?.notify(
+					"auto-title: the session is busy, and a title request would queue in front of your answer. Ask again when the turn ends.",
+					"info",
+				);
+				return;
+			}
+			const model = llamaModel(ctx);
+			if (!model) {
+				ctx.ui?.notify(
+					`auto-title: this session's model is not on a llama.cpp server this package knows about (provider "${ctx.model?.provider ?? "none"}").`,
+					"warning",
+				);
+				return;
+			}
+			if (!conversationOf()) {
+				ctx.ui?.notify(
+					"auto-title: nothing to replay yet, so a title here would evict this session's cache and describe only its first turn. Send a message, then run /auto-title now again.",
+					"warning",
+				);
+				return;
+			}
+			void runRequest(ctx, model, NO_TURNS, { mode: "manual", nameAtLaunch: pi.getSessionName() });
 		};
 
 		// A new or resumed session starts a fresh budget. Fork and reload included:
@@ -322,8 +460,8 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 		pi.on("agent_settled", (event, ctx) => maybeTitle(event, ctx));
 
 		// The user started working again: drop background work and keep the budget.
-		pi.on("turn_start", () => abortInflight(true));
-		pi.on("session_tree", () => abortInflight(true));
+		pi.on("turn_start", (_event, ctx) => abortInflight(true, ctx));
+		pi.on("session_tree", (_event, ctx) => abortInflight(true, ctx));
 		pi.on("session_shutdown", () => abortInflight(false));
 
 		// Any name we did not generate means the user took the session over.
@@ -335,7 +473,18 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 		});
 
 		pi.registerCommand("auto-title", {
-			description: "Toggle automatic session titles (default on)",
+			description: `Automatic session titles (default on). Subcommands: ${SUBCOMMANDS.join(", ")}`,
+			// Pi's TUI asks a registered command for argument completions, which is the
+			// only place a subcommand becomes discoverable without reading the README. RPC
+			// hosts list the name and description alone, so this is a TUI nicety.
+			getArgumentCompletions: (prefix: string) => {
+				const want = prefix.trim().toLowerCase();
+				const items = SUBCOMMANDS.filter((name) => name.startsWith(want)).map((name) => ({
+					value: name,
+					label: name,
+				}));
+				return items.length > 0 ? items : null;
+			},
 			async handler(args: string, ctx: ExtensionCommandContext) {
 				const arg = args.trim().toLowerCase();
 				if (arg === "on" || arg === "off") {
@@ -349,6 +498,10 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 					if (arg === "on") maybeTitle({ aborted: false }, ctx);
 					return;
 				}
+				if (arg === "now") {
+					titleNow(ctx);
+					return;
+				}
 				if (arg === "" || arg === "status") {
 					const path = settingsPath(agentDir());
 					ctx.ui.notify(
@@ -357,7 +510,7 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 					);
 					return;
 				}
-				ctx.ui.notify("Usage: /auto-title [on|off|status]", "warning");
+				ctx.ui.notify(`Usage: /auto-title [${SUBCOMMANDS.join("|")}]`, "warning");
 			},
 		});
 	};

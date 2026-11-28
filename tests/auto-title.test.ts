@@ -46,7 +46,7 @@ const DEFAULT_ENTRIES = [
 
 function makeHarness(options: HarnessOptions = {}) {
 	const calls: TitleRequest[] = [];
-	const generator = options.generate ?? (async () => "Qwen3 setup");
+	let generator: TitleGenerator = options.generate ?? (async () => "Qwen3 setup");
 	const recordingGenerator: TitleGenerator = async (request) => {
 		calls.push(request);
 		return generator(request);
@@ -57,7 +57,14 @@ function makeHarness(options: HarnessOptions = {}) {
 	const written: string[] = [];
 	const notices: Array<{ message: string; type?: string }> = [];
 	const handlers = new Map<string, AnyHandler[]>();
-	const commands = new Map<string, { description?: string; handler: (args: string, ctx: any) => Promise<void> }>();
+	const commands = new Map<
+		string,
+		{
+			description?: string;
+			getArgumentCompletions?: (prefix: string) => Array<{ value: string; label: string }> | null;
+			handler: (args: string, ctx: any) => Promise<void>;
+		}
+	>();
 
 	// `hasUI` is the flag auto-title reads. Pi's mode string is deliberately absent:
 	// nothing consults it any more, and a fake that carried one would let a test
@@ -93,7 +100,14 @@ function makeHarness(options: HarnessOptions = {}) {
 		on(event: string, handler: AnyHandler) {
 			handlers.set(event, [...(handlers.get(event) ?? []), handler]);
 		},
-		registerCommand(name: string, options: { description?: string; handler: (args: string, ctx: any) => Promise<void> }) {
+		registerCommand(
+			name: string,
+			options: {
+				description?: string;
+				getArgumentCompletions?: (prefix: string) => Array<{ value: string; label: string }> | null;
+				handler: (args: string, ctx: any) => Promise<void>;
+			},
+		) {
 			commands.set(name, options);
 		},
 		getSessionName: () => sessionName,
@@ -136,11 +150,19 @@ function makeHarness(options: HarnessOptions = {}) {
 		setName(name: string | undefined) {
 			sessionName = name;
 		},
+		/** Swap the model call partway through a test, for a launch that starts later. */
+		setGenerate(next: TitleGenerator) {
+			generator = next;
+		},
 		async dispatch(event: string, payload: unknown = {}) {
 			for (const handler of handlers.get(event) ?? []) await handler(payload, ctx);
 		},
 		async command(args: string) {
 			await commands.get("auto-title")!.handler(args, ctx);
+		},
+		/** Subcommand completions the TUI would show for the argument typed so far. */
+		completions(argsPrefix: string) {
+			return commands.get("auto-title")?.getArgumentCompletions?.(argsPrefix);
 		},
 		commandCount: () => commands.size,
 		hasCommand: (name: string) => commands.has(name),
@@ -589,5 +611,289 @@ describe("auto-title", () => {
 
 		await h.command("nonsense");
 		expect(h.notices.at(-1)?.message).toContain("Usage: /auto-title");
+		expect(h.notices.at(-1)?.message).toContain("now");
+	});
+
+	it("offers the subcommands as argument completions", () => {
+		const h = makeHarness();
+		expect(h.completions("")?.map((i) => i.value)).toEqual(["on", "off", "status", "now"]);
+		expect(h.completions("no")?.map((i) => i.value)).toEqual(["now"]);
+		expect(h.completions("nope")).toBeNull();
+	});
+});
+
+// --- /auto-title now -------------------------------------------------------
+
+describe("auto-title now", () => {
+	/** A captured body, because the manual path is replay-only and refuses without one. */
+	const CONVERSATION: ChatBody = {
+		model: "qwen3",
+		messages: [
+			{ role: "system", content: "pi" },
+			{ role: "user", content: "rename sessions" },
+		],
+	};
+
+	/** Harness defaults for a session a manual request can actually relabel. */
+	function manualHarness(options: HarnessOptions = {}) {
+		return makeHarness({ conversation: CONVERSATION, ...options });
+	}
+
+	it("names a session that has no name", async () => {
+		const h = manualHarness();
+
+		await h.command("now");
+		await h.flush();
+
+		expect(h.calls).toHaveLength(1);
+		expect(h.written).toEqual(["Qwen3 setup"]);
+		expect(h.notices.at(-1)?.message).toContain("Qwen3 setup");
+	});
+
+	it("relabels a session that already has a name, and shows the old one", async () => {
+		const h = manualHarness({ name: "Paris Capital" });
+
+		await h.command("now");
+		await h.flush();
+
+		expect(h.calls).toHaveLength(1);
+		expect(h.written).toEqual(["Qwen3 setup"]);
+		// The old label is printed so a user who liked it can type it straight back.
+		const notice = h.notices.at(-1)!.message;
+		expect(notice).toContain("Paris Capital");
+		expect(notice).toContain("Qwen3 setup");
+	});
+
+	it("asks again after an automatic title already landed", async () => {
+		const h = manualHarness();
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.written).toEqual(["Qwen3 setup"]);
+
+		await h.command("now");
+		await h.flush();
+
+		expect(h.calls).toHaveLength(2);
+		expect(h.written).toEqual(["Qwen3 setup", "Qwen3 setup"]);
+	});
+
+	it("asks anyway when the session is marked manual", async () => {
+		// A resumed session is marked manual before anything runs, because Pi records
+		// names with no author. Relabelling those sessions is the point of the command.
+		const h = manualHarness({ name: "Old hand-written name" });
+		await h.dispatch("session_info_changed", { name: "Old hand-written name" });
+
+		await h.command("now");
+		await h.flush();
+
+		expect(h.calls).toHaveLength(1);
+		expect(h.written).toEqual(["Qwen3 setup"]);
+	});
+
+	it("works with the toggle off", async () => {
+		const h = manualHarness({ enabled: false });
+
+		await h.command("now");
+		await h.flush();
+
+		expect(h.calls).toHaveLength(1);
+		expect(h.written).toEqual(["Qwen3 setup"]);
+	});
+
+	it("refuses while the agent is busy, and asks for nothing", async () => {
+		const h = manualHarness();
+		h.ctx.isIdle = () => false;
+
+		await h.command("now");
+		await h.flush();
+
+		expect(h.calls).toEqual([]);
+		expect(h.written).toEqual([]);
+		const refusal = h.notices;
+		expect(refusal).toHaveLength(1);
+		expect(refusal[0].message).toContain("busy");
+		expect(refusal[0].type).toBe("info");
+	});
+
+	it("asks after the automatic path spent its whole launch budget", async () => {
+		// TITLE_MAX_LAUNCHES stops a loop this package starts itself. A request the
+		// user typed is not that loop.
+		const h = manualHarness({ generate: async () => "" });
+		for (let i = 0; i < TITLE_MAX_LAUNCHES; i++) {
+			await h.dispatch("agent_settled", {});
+			await h.flush();
+		}
+		expect(h.calls).toHaveLength(TITLE_MAX_LAUNCHES);
+
+		await h.command("now");
+		await h.flush();
+
+		expect(h.calls).toHaveLength(TITLE_MAX_LAUNCHES + 1);
+	});
+
+	it("never runs two title requests at once", async () => {
+		const pending = deferred();
+		const h = manualHarness({ generate: () => pending.promise });
+
+		await h.command("now");
+		await h.command("now");
+		await h.flush();
+
+		expect(h.calls).toHaveLength(1);
+		expect(h.notices.at(-1)?.message).toContain("already running");
+	});
+
+	it("says so when the session is not on a llama.cpp server", async () => {
+		const h = manualHarness({ provider: "anthropic" });
+
+		await h.command("now");
+		await h.flush();
+
+		expect(h.calls).toEqual([]);
+		// Not silence, which is the correct answer for the automatic path and a bad one
+		// for a command: the user typed something and should hear back.
+		expect(h.notices).toHaveLength(1);
+		expect(h.notices[0].message).toContain("anthropic");
+		expect(h.notices[0].type).toBe("warning");
+	});
+
+	it("refuses without a captured body, and spends no budget doing it", async () => {
+		// A resumed session has no capture yet. The fallback body would evict the
+		// session's cache and describe only its first turn, so the honest answer is a
+		// refusal, and it must not eat one of the automatic path's attempts.
+		const h = makeHarness();
+
+		await h.command("now");
+		await h.flush();
+
+		expect(h.calls).toEqual([]);
+		expect(h.written).toEqual([]);
+		expect(h.notices).toHaveLength(1);
+		expect(h.notices[0].type).toBe("warning");
+		// A refusal that does not say what to do about it is a dead end.
+		expect(h.notices[0].message).toContain("/auto-title now");
+
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toHaveLength(1);
+	});
+
+	it("reports a manual failure every time, without the stop-trying tail", async () => {
+		const h = manualHarness({
+			generate: async () => {
+				throw new Error("connect ECONNREFUSED 127.0.0.1:9931");
+			},
+		});
+
+		await h.command("now");
+		await h.flush();
+		await h.command("now");
+		await h.flush();
+
+		const failures = h.notices.filter((n) => n.type === "error");
+		expect(failures).toHaveLength(2);
+		expect(failures[0].message).toContain("ECONNREFUSED");
+		expect(failures[1].message).toContain("ECONNREFUSED");
+		// A request the user asked for is not something to "stop trying" about, and
+		// `warn`'s once-per-kind budget must not swallow the second report.
+		expect(h.notices.every((n) => !n.message.includes("/auto-title off"))).toBe(true);
+	});
+
+	it("names nothing when the reply arrives after the session switched", async () => {
+		const pending = deferred();
+		const h = manualHarness({ generate: () => pending.promise });
+
+		await h.command("now");
+		await h.dispatch("session_start", { reason: "resume" });
+		h.setName(undefined);
+		pending.resolve("Title From The Previous Session");
+		await h.flush();
+
+		expect(h.written).toEqual([]);
+		expect(h.sessionName).toBeUndefined();
+	});
+
+	it("keeps a rename that lands during a manual request", async () => {
+		const pending = deferred();
+		const h = manualHarness({ name: "Old label", generate: () => pending.promise });
+
+		await h.command("now");
+		expect(h.calls).toHaveLength(1);
+
+		// A different name means the user took the session over, even for a request
+		// that exists to replace their name: the one they typed while we were asking is
+		// newer than the one we are about to write.
+		h.setName("What I called it while you were asking");
+		pending.resolve("Qwen3 setup");
+		await h.flush();
+
+		expect(h.written).toEqual([]);
+		expect(h.sessionName).toBe("What I called it while you were asking");
+	});
+
+	it("overwrites the name it set out from, which is the whole point", async () => {
+		const pending = deferred();
+		const h = manualHarness({ name: "Old label", generate: () => pending.promise });
+
+		await h.command("now");
+		// The session still carries the label we started with, so nothing has taken
+		// over and the reply may land. Only a *different* name counts as a takeover.
+		pending.resolve("Qwen3 setup");
+		await h.flush();
+
+		expect(h.written).toEqual(["Qwen3 setup"]);
+		expect(h.sessionName).toBe("Qwen3 setup");
+	});
+
+	it("says so when a new turn cancels the request the user asked for", async () => {
+		const pending = deferred();
+		const h = manualHarness({ generate: () => pending.promise });
+
+		await h.command("now");
+		await h.dispatch("turn_start", {});
+		pending.resolve("Stale title");
+		await h.flush();
+
+		expect(h.written).toEqual([]);
+		expect(h.notices.at(-1)?.message).toContain("cancelled");
+	});
+
+	it("does not hand the automatic path a launch it never spent", async () => {
+		// Three automatic attempts are spent. A manual request was never charged, so
+		// cancelling it must not hand back a fourth attempt.
+		const h = manualHarness({ generate: async () => "" });
+		for (let i = 0; i < TITLE_MAX_LAUNCHES; i++) {
+			await h.dispatch("agent_settled", {});
+			await h.flush();
+		}
+		expect(h.calls).toHaveLength(TITLE_MAX_LAUNCHES);
+
+		const pending = deferred();
+		h.setGenerate(() => pending.promise);
+		await h.command("now");
+		await h.dispatch("turn_start", {});
+		pending.resolve("Stale title");
+		await h.flush();
+
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toHaveLength(TITLE_MAX_LAUNCHES + 1);
+	});
+
+	it("leaves a renamed session alone afterwards", async () => {
+		const h = manualHarness();
+
+		await h.command("now");
+		await h.flush();
+		expect(h.written).toEqual(["Qwen3 setup"]);
+
+		// The echo of our own write must not read as a takeover, and the session must
+		// be finished: `titled` is what the echo guard in `session_info_changed` uses.
+		await h.dispatch("session_info_changed", { name: "Qwen3 setup" });
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+
+		expect(h.calls).toHaveLength(1);
+		expect(h.written).toEqual(["Qwen3 setup"]);
 	});
 });

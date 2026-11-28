@@ -24,6 +24,17 @@ updating this package. The heading version must match `version` in `package.json
   for the title and 88 of 1130 for the next message, against a full re-prefill with the separate
   prompt.
 
+- `/auto-title now` asks for a fresh label for the session you are in and renames it with the answer,
+  whether or not it already had one, including a name you typed yourself. It exists for a session that
+  drifted from the label it earned on its first turn, and for one whose first turn was a throwaway test.
+  The notice shows the old label and the new one, so a label you liked can be retyped from it. It works
+  with the toggle off (`off` now means "never touches titles on its own"), spends none of the
+  three-launch budget, and refuses while a turn is running, because these servers serialise request
+  slots and pi runs extension commands immediately even mid-turn. Like the automatic path it replays the
+  session's own request body, and refuses rather than falling back to a fresh excerpt when it has not
+  seen one: that shape prefills a new conversation, which costs the next message a full re-prefill, and
+  it describes only the first turn.
+
 ### Changed
 
 - Renamed the exported entry factory `createProgressEntry` to `createEntry` (its deps type is
@@ -50,6 +61,16 @@ updating this package. The heading version must match `version` in `package.json
 - The progress overlay no longer replaces the caller's `onProviderStreamEvent`; pi's
   `provider_stream_event` dispatch, and other extensions listening on it, keep receiving every
   chunk for llama.cpp models.
+
+- A title is no longer built from a request body captured before a compaction. The captured body was
+  dropped on a new or resumed session and on a rewind through `/tree`, but not on compaction, which also
+  rewrites the branch. A title fired after one replayed a transcript the session no longer has, and
+  evicted the post-compaction prefix it now depends on. Compaction clears the capture too.
+
+- Cancelling a title request stopped handing back a launch it never spent. A request cancelled because
+  the user started a new turn returns its attempt to the three-per-session budget, but a manual
+  `/auto-title now` was never charged to that budget, so cancelling one used to raise the automatic
+  path's ceiling by one.
 
 - The thinking counter works with servers that never emit `prompt_progress`; it no longer waits
   for a prefill completion signal that would never arrive.
