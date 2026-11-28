@@ -29,9 +29,9 @@ describe("settingsPath", () => {
 });
 
 describe("readAutoTitle", () => {
-	it("is on by default when there is no file", () => {
+	it("is off by default when there is no file", () => {
 		expect(readAutoTitle(tempFile())).toBe(DEFAULT_AUTO_TITLE);
-		expect(DEFAULT_AUTO_TITLE).toBe(true);
+		expect(DEFAULT_AUTO_TITLE).toBe(false);
 	});
 
 	it("reads an explicit value", () => {

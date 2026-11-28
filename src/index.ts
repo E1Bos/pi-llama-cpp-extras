@@ -43,32 +43,31 @@
  *
  * **Auto-title.** `createAutoTitleEntry` names a session from its first turn
  * using the model that is already loaded, gated on the same providerIds, with a
- * `/auto-title` toggle. It is on by default; see `auto-title.ts` and
+ * `/auto-title` toggle. It is off by default; see `auto-title.ts` and
  * `title-settings.ts`.
  */
 import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createAutoTitleEntry, type TitleGenerator } from "./auto-title";
+import { createAutoTitleEntry, type AutoTitleDeps } from "./auto-title";
 import { snapshotRequestBody, type ChatBody } from "./title-request";
 import { resolveLlamaServers } from "./discovery";
 import { WorkingMessageDisplay } from "./progress";
 import { createProgressStreamSimple } from "./stream";
 
-export interface EntryDeps {
+export interface EntryDeps extends Omit<Partial<AutoTitleDeps>, "providerIds" | "conversation"> {
 	/** Reads the project settings (default: pi's project settings). */
 	projectSettings?: () => Record<string, unknown> | null;
 	/** Reads the global settings (default: pi's global settings). */
 	globalSettings?: () => Record<string, unknown> | null;
 	/** Environment source (default: `process.env` for `LLAMA_SERVER_URL`). */
 	env?: Record<string, string | undefined>;
-	/** Auto-title toggle read (default: this package's settings file). */
-	isAutoTitleEnabled?: () => boolean;
-	/** Auto-title toggle write (default: this package's settings file). */
-	saveAutoTitleEnabled?: (enabled: boolean) => void;
-	/** Title model call (default: one request to the provider's own endpoint). */
-	generateTitle?: TitleGenerator;
-	/** Agent dir for the settings file (default: pi's agent dir). */
-	agentDir?: () => string;
+	/**
+	 * The auto-title seams (`isEnabled`, `saveEnabled`, `generate`, `agentDir`)
+	 * are inherited from `AutoTitleDeps` under their own names and passed
+	 * through unchanged, so they are declared once. `providerIds` and
+	 * `conversation` are excluded: this entry computes both from the resolved
+	 * servers and the captured request bodies.
+	 */
 }
 
 /**
@@ -178,10 +177,10 @@ export function createEntry(deps: EntryDeps = {}) {
 		createAutoTitleEntry({
 			providerIds: () => providerIds,
 			conversation: () => conversation,
+			isEnabled: deps.isEnabled,
+			saveEnabled: deps.saveEnabled,
+			generate: deps.generate,
 			agentDir: deps.agentDir,
-			isEnabled: deps.isAutoTitleEnabled,
-			saveEnabled: deps.saveAutoTitleEnabled,
-			generate: deps.generateTitle,
 		})(pi);
 	};
 }

@@ -2,10 +2,10 @@
  * Progress tracking for the keyed progress display.
  *
  * Lifted from the pi-llama-cpp fork (commits 67f09e4 and cd6956e), mirroring
- * pi-llama-cpp-stats' progress messages: a prefill phase with a 20-character
- * bar, a space-padded percentage, an ETA (rate-curve fit, falling back to
- * the cumulative average), and a live tok/s; then a thinking phase with an
- * estimated token counter and elapsed thinking time. The trackers are pure:
+ * pi-llama-cpp-stats' progress messages: a prefill phase with a 20-character bar,
+ * a space-padded percentage, and an ETA and tok/s from the request's running
+ * average, then a thinking phase with an estimated token counter and elapsed
+ * thinking time. The trackers are pure:
  * they receive parsed objects from pi-ai's `onProviderStreamEvent` callback
  * and report rendered messages through a callback, so they can be tested
  * without a UI. `null` means "restore the default message". The phases never
@@ -17,11 +17,9 @@ export interface PromptProgress {
 	total?: number;
 	processed?: number;
 	time_ms?: number;
-	cache?: number;
 }
 
 const BAR_WIDTH = 20;
-const RATE_WINDOW = 20;
 
 function formatDuration(seconds: number): string {
 	if (seconds < 60) return `${Math.round(seconds)}s`;
@@ -46,10 +44,6 @@ export function formatTokenCount(n: number): string {
 export class PrefillProgressTracker {
 	private current: PromptProgress | null = null;
 	private hasReceivedPrefill = false;
-	private prevProcessed = 0;
-	private prevTimeMs = 0;
-	private lastDelta: { processed: number; timeMs: number } | null = null;
-	private rateHistory: Array<{ processed: number; tps: number }> = [];
 	private onUpdate: (message: string | null) => void;
 
 	constructor(onUpdate: (message: string | null) => void) {
@@ -60,10 +54,6 @@ export class PrefillProgressTracker {
 	reset(): void {
 		this.current = null;
 		this.hasReceivedPrefill = false;
-		this.prevProcessed = 0;
-		this.prevTimeMs = 0;
-		this.lastDelta = null;
-		this.rateHistory = [];
 	}
 
 	/** Feed a parsed `prompt_progress` object from the chunk event. */
@@ -84,27 +74,6 @@ export class PrefillProgressTracker {
 
 	private observe(progress: PromptProgress): void {
 		this.hasReceivedPrefill = true;
-		const processed = progress.processed;
-		const timeMs = progress.time_ms;
-		if (typeof processed === "number" && typeof timeMs === "number") {
-			// Capture the delta before advancing prev, so the live tok/s reflects
-			// the most recent interval rather than the cumulative average.
-			this.lastDelta = {
-				processed: processed - this.prevProcessed,
-				timeMs: timeMs - this.prevTimeMs,
-			};
-			const deltaProcessed = this.lastDelta.processed;
-			const deltaTimeMs = this.lastDelta.timeMs;
-			if (deltaTimeMs > 0 && deltaProcessed > 0) {
-				this.rateHistory.push({
-					processed,
-					tps: (deltaProcessed / deltaTimeMs) * 1000,
-				});
-				if (this.rateHistory.length > RATE_WINDOW) this.rateHistory.shift();
-			}
-			this.prevProcessed = processed;
-			this.prevTimeMs = timeMs;
-		}
 		this.current = progress;
 		this.onUpdate(this.render());
 	}
@@ -126,77 +95,15 @@ export class PrefillProgressTracker {
 		const total = p.total;
 		const timeMs = p.time_ms;
 		if (timeMs && processed > 0) {
-			const elapsedSec = timeMs / 1000;
-			const avgRate = processed / elapsedSec;
-			const remaining = total - processed;
-			let etaSec = remaining / avgRate;
-
-			const delta = this.lastDelta;
-			const tps =
-				delta && delta.timeMs > 0 && delta.processed > 0
-					? ((delta.processed / delta.timeMs) * 1000).toFixed(1)
-					: ((processed / timeMs) * 1000).toFixed(1);
-
-			const predictedEta = this.estimateEtaSec(processed, total);
-			if (predictedEta > 0) etaSec = predictedEta;
-			suffix = `${formatDuration(etaSec)} · ${tps} tok/s`;
+			// Cumulative average only. Prefill on a local engine lasts seconds;
+			// a fitted rate curve predicts a countdown of seconds that no one
+			// can tell apart from this.
+			const tps = (processed / timeMs) * 1000;
+			const etaSec = (total - processed) / tps;
+			suffix = `${formatDuration(etaSec)} · ${tps.toFixed(1)} tok/s`;
 		}
 
 		return `Prefilling... ${bar} ${pct.toFixed(0).padStart(3)}%${suffix ? ` · ${suffix}` : ""}`;
-	}
-
-	/**
-	 * Predict the ETA by linearly fitting the rate curve (tokens/sec vs.
-	 * processed tokens) over the recent deltas and integrating the remaining
-	 * tokens under the fitted rate (closed-form logarithmic integral).
-	 * Returns 0 when there are not enough rate points, the fit is essentially
-	 * flat, or the fit predicts a non-positive rate, so the caller keeps the
-	 * cumulative-average estimate.
-	 */
-	private estimateEtaSec(processed: number, total: number): number {
-		const remaining = total - processed;
-		if (remaining <= 0) return 0;
-		const fit = this.fitRateCurve();
-		if (!fit) return 0;
-		const { slope, intercept } = fit;
-		if (Math.abs(slope) < 0.001) {
-			const avgTps = this.rateHistory.reduce((s, p) => s + p.tps, 0) / this.rateHistory.length;
-			return avgTps > 0 ? remaining / avgTps : 0;
-		}
-		const a = slope * total + intercept;
-		const b = slope * processed + intercept;
-		if (a <= 0 || b <= 0) {
-			const avgTps = this.rateHistory.reduce((s, p) => s + p.tps, 0) / this.rateHistory.length;
-			return avgTps > 0 ? remaining / avgTps : 0;
-		}
-		const ratio = a / b;
-		if (ratio <= 0) return 0;
-		return Math.log(ratio) / slope;
-	}
-
-	/**
-	 * Linear fit of tokens/sec vs. processed tokens over the recent deltas.
-	 * Returns null when there are fewer than two points or the x-values are
-	 * all identical (degenerate fit).
-	 */
-	private fitRateCurve(): { slope: number; intercept: number } | null {
-		const n = this.rateHistory.length;
-		if (n < 2) return null;
-		let sumX = 0;
-		let sumY = 0;
-		let sumXY = 0;
-		let sumX2 = 0;
-		for (const pt of this.rateHistory) {
-			sumX += pt.processed;
-			sumY += pt.tps;
-			sumXY += pt.processed * pt.tps;
-			sumX2 += pt.processed * pt.processed;
-		}
-		const denom = n * sumX2 - sumX * sumX;
-		if (denom === 0) return null;
-		const slope = (n * sumXY - sumX * sumY) / denom;
-		const intercept = (sumY - slope * sumX) / n;
-		return { slope, intercept };
 	}
 }
 

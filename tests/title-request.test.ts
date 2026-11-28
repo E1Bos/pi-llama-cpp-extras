@@ -160,10 +160,10 @@ describe("buildReplayBody", () => {
 });
 
 describe("replyShape", () => {
-	it("reads a plain string reply and its finish reason", () => {
+	it("reads a plain string reply", () => {
 		expect(
 			replyShape({ choices: [{ message: { content: "Session titles" }, finish_reason: "stop" }] }),
-		).toEqual({ text: "Session titles", reasoningChars: 0, toolCalls: 0, finishReason: "stop" });
+		).toEqual({ text: "Session titles", reasoningChars: 0, toolCalls: 0 });
 	});
 
 	it("joins content parts and ignores non-text parts", () => {
@@ -196,11 +196,11 @@ describe("replyShape", () => {
 				},
 			],
 		});
-		expect(shape).toEqual({ text: "", reasoningChars: 0, toolCalls: 2, finishReason: "tool_calls" });
+		expect(shape).toEqual({ text: "", reasoningChars: 0, toolCalls: 2 });
 	});
 
 	it("returns an empty shape for replies that carry nothing", () => {
-		const EMPTY = { text: "", reasoningChars: 0, toolCalls: 0, finishReason: undefined };
+		const EMPTY = { text: "", reasoningChars: 0, toolCalls: 0 };
 		expect(replyShape({})).toEqual(EMPTY);
 		expect(replyShape({ choices: [] })).toEqual(EMPTY);
 		expect(replyShape(null)).toEqual(EMPTY);
@@ -210,27 +210,24 @@ describe("replyShape", () => {
 describe("postChatCompletion", () => {
 	const endpoint = { url: "http://127.0.0.1:9931/v1/chat/completions", headers: { authorization: "Bearer x" } };
 
-	it("posts the body with the endpoint headers and returns the reply shape plus usage", async () => {
+	it("posts the body with the endpoint headers and returns the reply shape", async () => {
 		const fetchMock = vi.fn(async (_url: unknown, init: RequestInit) => {
 			return new Response(
 				JSON.stringify({
 					choices: [{ message: { content: "Code review branch" }, finish_reason: "stop" }],
-					usage: { prompt_tokens: 1574, prompt_tokens_details: { cached_tokens: 1542 } },
 				}),
 				{ status: 200, headers: { "content-type": "application/json" } },
 			);
 		});
 		vi.stubGlobal("fetch", fetchMock);
 
-		const result = await postChatCompletion(endpoint, { model: "qwen3" }, new AbortController().signal);
+		const reply = await postChatCompletion(endpoint, { model: "qwen3" }, new AbortController().signal);
 
-		expect(result.reply).toEqual({
+		expect(reply).toEqual({
 			text: "Code review branch",
 			reasoningChars: 0,
 			toolCalls: 0,
-			finishReason: "stop",
 		});
-		expect((result.usage as { prompt_tokens_details: { cached_tokens: number } }).prompt_tokens_details.cached_tokens).toBe(1542);
 		const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
 		expect(init.method).toBe("POST");
 		expect((init.headers as Record<string, string>).authorization).toBe("Bearer x");
@@ -275,6 +272,11 @@ describe("isContextOverflowError", () => {
 		"HTTP 500: Internal Server Error",
 		'HTTP 400: {"error":{"message":"model not found: qwen3","type":"invalid_request_error"}}',
 		'HTTP 503: {"error":{"message":"The requested capacity and the available capacity are busy: please shorten your prompt if the issue persists","code":503}}',
+		// A rate limiter's sentence, which has to stay retryable: reading it as a
+		// context overflow would end titling for the session and blame the session.
+		'HTTP 429: {"error":{"message":"Too many tokens per minute, please wait before trying again","type":"rate_limit_error","code":429}}',
+		"HTTP 429: too many tokens",
+		"no context available in any slot",
 		"HTTP 401: unauthorized",
 	];
 

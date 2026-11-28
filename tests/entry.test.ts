@@ -23,7 +23,6 @@ type FakeCtx = {
 	hasUI?: boolean;
 	isIdle?: () => boolean;
 	model?: { provider: string } | undefined;
-	sessionManager?: { getBranch: () => unknown[] };
 	modelRegistry?: { getApiKeyAndHeaders: (model: unknown) => Promise<unknown> };
 };
 type EventHandler = (event: unknown, ctx: FakeCtx) => unknown;
@@ -150,20 +149,15 @@ function makeContext(): TranscriptContext {
 
 /**
  * A context the auto-title entry accepts: a host that reports a UI (Pi does that
- * for the TUI and for RPC hosts such as pi web), an idle agent, and a transcript
- * with one user message.
+ * for the TUI and for RPC hosts such as pi web), an idle agent, and a model on a
+ * provider this package resolved. No transcript is offered, because nothing in
+ * this package reads one: the title comes from the captured request body.
  */
-function autoTitleCtx(provider: string, extraEntries: unknown[] = []): FakeCtx {
+function autoTitleCtx(provider: string): FakeCtx {
 	return {
 		hasUI: true,
 		isIdle: () => true,
 		model: { provider },
-		sessionManager: {
-			getBranch: () => [
-				{ type: "message", message: { role: "user", content: "rename sessions", timestamp: 0 } },
-				...extraEntries,
-			],
-		},
 		modelRegistry: {
 			getApiKeyAndHeaders: async () => ({ ok: true, baseUrl: "http://127.0.0.1:9931/v1", apiKey: "sk-test" }),
 		},
@@ -340,8 +334,8 @@ describe("extension entry", () => {
 			projectSettings: () => null,
 			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
 			env: {},
-			isAutoTitleEnabled: () => true,
-			generateTitle: async (request) => {
+			isEnabled: () => true,
+			generate: async (request) => {
 				requested.push({ provider: request.model.provider });
 				return titled("Rename sessions");
 			},
@@ -353,7 +347,7 @@ describe("extension entry", () => {
 			{ type: "before_provider_request", payload: capturedBody("rename sessions") },
 			{ model: { provider: "local" } },
 		);
-		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local"));
 		await flush();
 
 		expect(requested.map((r) => r.provider)).toEqual(["local"]);
@@ -368,8 +362,8 @@ describe("extension entry", () => {
 			projectSettings: () => null,
 			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
 			env: {},
-			isAutoTitleEnabled: () => true,
-			generateTitle: async (request) => {
+			isEnabled: () => true,
+			generate: async (request) => {
 				requested.push(request.model.provider);
 				return titled("Should not happen");
 			},
@@ -378,7 +372,7 @@ describe("extension entry", () => {
 		// A resumed session, settled, with nothing replayed yet. Writing a prompt from
 		// scratch would evict the session's cache, so this must be a refusal.
 		const ctx = {
-			...autoTitleCtx("local", []),
+			...autoTitleCtx("local"),
 			ui: { notify: (message: string) => notices.push({ message }) },
 		};
 		await emit("agent_settled", { aborted: false }, ctx);
@@ -396,14 +390,14 @@ describe("extension entry", () => {
 			projectSettings: () => null,
 			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
 			env: {},
-			isAutoTitleEnabled: () => true,
-			generateTitle: async (request) => {
+			isEnabled: () => true,
+			generate: async (request) => {
 				requested.push(request.model.provider);
 				return titled("Should not happen");
 			},
 		})(pi);
 
-		await emit("agent_settled", { aborted: false }, autoTitleCtx("anthropic", []));
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("anthropic"));
 		await flush();
 
 		expect(requested).toEqual([]);
@@ -420,12 +414,12 @@ describe("extension entry", () => {
 			projectSettings: () => null,
 			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
 			env: {},
-			isAutoTitleEnabled: () => enabled,
-			saveAutoTitleEnabled: (value) => {
+			isEnabled: () => enabled,
+			saveEnabled: (value) => {
 				saved.push(value);
 				enabled = value;
 			},
-			generateTitle: async (request) => {
+			generate: async (request) => {
 				requested.push(request.model.provider);
 				return titled("Rename sessions");
 			},
@@ -438,11 +432,11 @@ describe("extension entry", () => {
 		});
 		expect(saved).toEqual([false]);
 
-		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local"));
 		await flush();
 		expect(requested).toEqual([]);
 
-		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local"));
 		await flush();
 		expect(session.set).toEqual([]);
 	});
@@ -454,8 +448,8 @@ describe("extension entry", () => {
 			projectSettings: () => null,
 			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
 			env: {},
-			isAutoTitleEnabled: () => true,
-			generateTitle: async (request) => {
+			isEnabled: () => true,
+			generate: async (request) => {
 				seen.push(request.conversation);
 				return titled("Rename sessions");
 			},
@@ -469,7 +463,7 @@ describe("extension entry", () => {
 		// The same handler still scopes `return_progress`.
 		expect(captured).toMatchObject({ return_progress: true });
 
-		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local"));
 		await flush();
 		expect(seen[0]).toMatchObject({ model: "qwen" });
 		expect((seen[0] as { messages: unknown[] }).messages).toHaveLength(2);
@@ -478,125 +472,79 @@ describe("extension entry", () => {
 		// `/new`: fresh session, and nothing left to replay. Titling from a body that
 		// belonged to the previous session would describe a conversation the user no
 		// longer has, so the entry asks for nothing.
-		await emit("session_start", { reason: "new" }, autoTitleCtx("local", []));
+		await emit("session_start", { reason: "new" }, autoTitleCtx("local"));
 		session.setName(undefined);
-		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
+		await emit("agent_settled", { aborted: false }, autoTitleCtx("local"));
 		await flush();
 		expect(seen).toHaveLength(1);
 		expect(session.set).toEqual(["Rename sessions"]);
 	});
 
-	it("drops the captured body when the user rewinds the session tree", async () => {
-		const seen: Array<Record<string, unknown> | undefined> = [];
-		const { pi, emit, session } = makeFakePi();
-		createEntry({
-			projectSettings: () => null,
-			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
-			env: {},
-			isAutoTitleEnabled: () => true,
-			generateTitle: async (request) => {
-				seen.push(request.conversation);
-				return titled("Rename sessions");
-			},
-		})(pi);
+	/**
+	 * Each of these replaces the conversation, so the body captured before it describes
+	 * a session the user no longer has, and replaying it evicts the prefix the session
+	 * now runs on. `/new` is covered above, next to the `return_progress` scoping.
+	 */
+	const STALE_AFTER: Array<{
+		label: string;
+		event: string;
+		payload: Record<string, unknown>;
+		why: string;
+	}> = [
+		{
+			label: "rewinds the session tree",
+			event: "session_tree",
+			payload: {},
+			why: "a rewind leaves the branch the body belonged to, and replaying it evicts the prefix the branch the user moved to depends on",
+		},
+		{
+			label: "changes model",
+			event: "model_select",
+			payload: { model: { id: "other", provider: "local" }, previousModel: undefined, source: "set" },
+			why: "`/model` changes the model without changing the conversation, and the captured body still names the model the user left. That id goes to the server: on a one-model router the answer is loading the model the session no longer uses and evicting the one it does",
+		},
+		{
+			label: "compacts",
+			event: "session_compact",
+			payload: { compactionEntry: {}, fromExtension: false, reason: "threshold", willRetry: false },
+			why: "compaction rewrites the branch, and the body from before it evicts exactly the post-compaction prefix the session now runs on",
+		},
+	];
 
-		await emit(
-			"before_provider_request",
-			{ type: "before_provider_request", payload: capturedBody("a branch the user will leave") },
-			{ model: { provider: "local" } },
-		);
-		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
-		await flush();
-		expect(seen).toHaveLength(1);
+	for (const { label, event, payload } of STALE_AFTER) {
+		it(`drops the captured body when the session ${label}`, async () => {
+			const seen: Array<Record<string, unknown> | undefined> = [];
+			const { pi, emit, session } = makeFakePi();
+			createEntry({
+				projectSettings: () => null,
+				globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
+				env: {},
+				isEnabled: () => true,
+				generate: async (request) => {
+					seen.push(request.conversation);
+					return titled("Rename sessions");
+				},
+			})(pi);
 
-		// A rewind leaves the branch that body belonged to. Replaying it would title
-		// from a conversation the user discarded, and evict the prefix the branch
-		// they moved to depends on.
-		await emit("session_tree", {}, autoTitleCtx("local", []));
-		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
-		await flush();
+			await emit(
+				"before_provider_request",
+				{ type: "before_provider_request", payload: capturedBody("a turn worth titling from") },
+				{ model: { provider: "local" } },
+			);
+			await emit("agent_settled", { aborted: false }, autoTitleCtx("local"));
+			await flush();
+			expect(seen).toHaveLength(1);
 
-		expect(seen).toHaveLength(1);
-		expect(session.set).toEqual(["Rename sessions"]);
-	});
+			// Every case above says why this body is stale. The next settled turn has to
+			// ask for nothing, rather than title from a conversation the user no longer has.
+			await emit(event, { type: event, ...payload }, autoTitleCtx("local"));
+			await emit("agent_settled", { aborted: false }, autoTitleCtx("local"));
+			await flush();
 
-	it("drops the captured body when the session changes model", async () => {
-		const seen: Array<Record<string, unknown> | undefined> = [];
-		const { pi, emit, session } = makeFakePi();
-		createEntry({
-			projectSettings: () => null,
-			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
-			env: {},
-			isAutoTitleEnabled: () => true,
-			generateTitle: async (request) => {
-				seen.push(request.conversation);
-				return titled("Rename sessions");
-			},
-		})(pi);
-
-		await emit(
-			"before_provider_request",
-			{ type: "before_provider_request", payload: capturedBody("a turn taken on the old model") },
-			{ model: { provider: "local" } },
-		);
-		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
-		await flush();
-		expect(seen).toHaveLength(1);
-
-		// `/model` changes the model without changing the conversation. The captured
-		// body still names the model the user left, and that id goes to the server:
-		// on a one-model router the answer is loading the old model and evicting the
-		// one the session is using. Different model also means a different KV cache,
-		// so there is no prefix left for a replay to protect.
-		await emit(
-			"model_select",
-			{ type: "model_select", model: { id: "other", provider: "local" }, previousModel: undefined, source: "set" },
-			autoTitleCtx("local", []),
-		);
-		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
-		await flush();
-
-		expect(seen).toHaveLength(1);
-		expect(session.set).toEqual(["Rename sessions"]);
-	});
-
-	it("drops the captured body when the session compacts", async () => {
-		const seen: Array<Record<string, unknown> | undefined> = [];
-		const { pi, emit, session } = makeFakePi();
-		createEntry({
-			projectSettings: () => null,
-			globalSettings: () => ({ llamaSettings: { servers: [{ url: "http://127.0.0.1:9931", id: "local" }] } }),
-			env: {},
-			isAutoTitleEnabled: () => true,
-			generateTitle: async (request) => {
-				seen.push(request.conversation);
-				return titled("Rename sessions");
-			},
-		})(pi);
-
-		await emit(
-			"before_provider_request",
-			{ type: "before_provider_request", payload: capturedBody("a transcript about to be summarized") },
-			{ model: { provider: "local" } },
-		);
-		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
-		await flush();
-		expect(seen).toHaveLength(1);
-
-		// Compaction rewrites the branch. The body captured before it belongs to a
-		// transcript the session no longer has, and replaying it evicts the
-		// post-compaction prefix the session now runs on.
-		await emit(
-			"session_compact",
-			{ type: "session_compact", compactionEntry: {}, fromExtension: false, reason: "threshold", willRetry: false },
-			autoTitleCtx("local", []),
-		);
-		await emit("agent_settled", { aborted: false }, autoTitleCtx("local", []));
-		await flush();
-
-		expect(seen).toHaveLength(1);
-		expect(session.set).toEqual(["Rename sessions"]);
-	});
+			expect(seen).toHaveLength(1);
+			expect(session.set).toEqual(["Rename sessions"]);
+		});
+	}
 
 	it("persists the toggle to the settings file when no storage is injected", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "pilce-entry-"));
@@ -607,7 +555,7 @@ describe("extension entry", () => {
 				projectSettings: () => null,
 				globalSettings: () => null,
 				env: {},
-			agentDir: () => dir,
+				agentDir: () => dir,
 			})(pi);
 
 			await commands.get("auto-title")!.handler("off", { ui: { notify } });

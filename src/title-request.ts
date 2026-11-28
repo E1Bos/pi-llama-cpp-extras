@@ -158,17 +158,21 @@ export function buildReplayBody(
  * does not heal by trying again later: the session is the problem, so every later
  * request from it fails the same way and the session has to stop trying.
  *
- * Matched loosely on purpose. These are llama.cpp and the servers that imitate it,
- * and a false positive costs one skipped rename while a false negative costs one
- * more doomed request per attempt.
+ * A false positive here is not one skipped rename: it ends titling for the whole
+ * session (`state.overflowed`) and the notice tells the user their conversation is
+ * too big for the server, which is a confident and wrong thing to say about a
+ * rate-limited proxy. So every pattern has to name a length or a context, not
+ * merely complain. A false negative only costs one more doomed request, and the
+ * launch ceiling bounds even that.
  */
 const CONTEXT_OVERFLOW = [
 	/exceeds[^.\n]{0,60}context/i,
 	/context[^.\n]{0,20}(exceeded|limit)/i,
 	/maximum context length/i,
-	/too many tokens/i,
-	/\b(prompt|input) is too long/i,
+	/\b(prompt|input) (is|are) too long/i,
 	/reduce (your|the) prompt/i,
+	// "too many tokens in the prompt", not "too many tokens per minute".
+	/too many tokens[^.\n]{0,40}\b(prompt|context)\b/i,
 ];
 
 /** Is `reason` the shape of a rejected-too-long request? `reason` is the thrown message. */
@@ -212,21 +216,19 @@ function reasoningText(message: { reasoning_content?: unknown; reasoning?: unkno
 }
 
 /**
- * What a chat completion came back as: its text, its reasoning, its tool calls
- * and its finish reason. The four are read together because the interesting
+ * What a chat completion came back as: its text, its reasoning and its tool
+ * calls. The three are read together because the interesting
  * failures are combinations of them: no text with reasoning means a model that
  * thought itself out of its budget, and no text with a tool call means a model
  * that kept playing the conversation instead of naming it.
  */
 export function replyShape(payload: unknown): ModelReplyShape {
 	if (typeof payload !== "object" || payload === null) {
-		return { text: "", reasoningChars: 0, toolCalls: 0, finishReason: undefined };
+		return { text: "", reasoningChars: 0, toolCalls: 0 };
 	}
 	const choices = (payload as { choices?: unknown }).choices;
-	if (!Array.isArray(choices)) return { text: "", reasoningChars: 0, toolCalls: 0, finishReason: undefined };
-	const choice = choices[0] as
-		| { message?: Record<string, unknown>; finish_reason?: unknown }
-		| undefined;
+	if (!Array.isArray(choices)) return { text: "", reasoningChars: 0, toolCalls: 0 };
+	const choice = choices[0] as { message?: Record<string, unknown> } | undefined;
 	const message = (choice?.message ?? {}) as {
 		content?: unknown;
 		reasoning_content?: unknown;
@@ -237,14 +239,11 @@ export function replyShape(payload: unknown): ModelReplyShape {
 		text: replyText(message),
 		reasoningChars: reasoningText(message).length,
 		toolCalls: Array.isArray(message.tool_calls) ? message.tool_calls.length : 0,
-		finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined,
 	};
 }
 
 /**
- * POST a chat body and return the reply text. `usage.prompt_tokens_details`
- * and engine timings are returned too, because cached-token counts are the
- * only way to tell whether the replay kept its prefix.
+ * POST a chat body and return what the completion came back as.
  */
 export async function postChatCompletion(
 	endpoint: TitleEndpoint,
@@ -252,7 +251,7 @@ export async function postChatCompletion(
 	// function that needs a captured conversation to continue.
 	body: Record<string, unknown>,
 	signal: AbortSignal,
-): Promise<{ reply: ModelReplyShape; usage?: unknown }> {
+): Promise<ModelReplyShape> {
 	const response = await fetch(endpoint.url, {
 		method: "POST",
 		signal,
@@ -263,6 +262,6 @@ export async function postChatCompletion(
 		const detail = clipText((await response.text().catch(() => "")).trim(), 200);
 		throw new Error(`HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
 	}
-	const payload = (await response.json()) as { usage?: unknown };
-	return { reply: replyShape(payload), usage: payload.usage };
+	const payload = await response.json();
+	return replyShape(payload);
 }

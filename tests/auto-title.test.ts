@@ -8,7 +8,7 @@ import {
 } from "../src/auto-title";
 import type { ChatBody, TitleEndpoint } from "../src/title-request";
 import type { TitleProblem, TitleReply } from "../src/title";
-import { TITLE_MAX_LAUNCHES, TITLE_TIMEOUT_MS } from "../src/title";
+import { TITLE_MAX_LAUNCHES, TITLE_MAX_STARTS, TITLE_TIMEOUT_MS } from "../src/title";
 
 // --- harness -----------------------------------------------------------------
 
@@ -363,6 +363,28 @@ describe("auto-title", () => {
 		expect(h.calls).toHaveLength(2);
 	});
 
+	it("refunds cancelled launches, but only up to a ceiling on requests started", async () => {
+		// A user typing faster than the title request answers cancels every launch, and
+		// each cancel hands its charge back. With only the refundable ceiling, that
+		// session then spends a doomed title request on every remaining turn, which is
+		// the exact loop the launch budget exists to stop.
+		const pending = Array.from({ length: TITLE_MAX_STARTS + 2 }, () => deferred());
+		let started = 0;
+		const h = makeHarness({ generate: () => pending[started++].promise });
+
+		for (let i = 0; i < TITLE_MAX_STARTS + 2; i++) {
+			await h.dispatch("agent_settled", {});
+			await h.dispatch("turn_start", {});
+			await h.flush();
+			// The reply arrives after the cancel, so it names nothing.
+			pending[i].resolve(labelled("Stale title"));
+			await h.flush();
+		}
+
+		expect(h.calls).toHaveLength(TITLE_MAX_STARTS);
+		expect(h.written).toEqual([]);
+	});
+
 	it("caps launches after a reply that is unusable and warns once", async () => {
 		const h = makeHarness({ generate: async () => ({ title: "", problem: "empty" as TitleProblem }) });
 		for (let i = 0; i < TITLE_MAX_LAUNCHES + 2; i++) {
@@ -652,6 +674,23 @@ describe("auto-title", () => {
 		expect(h.written).toEqual(["Qwen3 setup", "Qwen3 setup"]);
 	});
 
+	it("re-arms a session whose hand-typed name was cleared", async () => {
+		const h = makeHarness({ name: "What I called it" });
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toEqual([]);
+
+		// A name we never wrote is the user's, and clearing it does not make the session
+		// theirs any longer: there is no name left to protect, from us or from them.
+		h.setName(undefined);
+		await h.dispatch("session_info_changed", { name: undefined });
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+
+		expect(h.calls).toHaveLength(1);
+		expect(h.written).toEqual(["Qwen3 setup"]);
+	});
+
 	it("warns when the provider has no endpoint or credential", async () => {
 		const h = makeHarness({ endpoint: false });
 		await h.dispatch("agent_settled", {});
@@ -674,6 +713,25 @@ describe("auto-title", () => {
 		await h.command("nonsense");
 		expect(h.notices.at(-1)?.message).toContain("Usage: /auto-title");
 		expect(h.notices.at(-1)?.message).toContain("now");
+	});
+
+	it("toggles the setting when /auto-title is run bare", async () => {
+		const h = makeHarness();
+		expect(h.hasCommand("auto-title")).toBe(true);
+
+		// Harness default is on, so the first bare run flips it off and its
+		// notice names the new state.
+		await h.command("");
+		expect(h.notices.at(-1)?.message).toContain("Auto-title is now off");
+		await h.command("status");
+		expect(h.notices.at(-1)?.message).toContain("Auto-title is off");
+
+		// And back on: a session that has already settled is titled at once,
+		// rather than on a next turn that may never come.
+		await h.command("");
+		expect(h.notices.at(-1)?.message).toContain("Auto-title is now on");
+		await h.flush();
+		expect(h.calls).toHaveLength(1);
 	});
 
 	it("offers the subcommands as argument completions", () => {
@@ -838,6 +896,18 @@ describe("auto-title now", () => {
 		expect(h.notices).toHaveLength(1);
 		expect(h.notices[0].message).toContain("anthropic");
 		expect(h.notices[0].type).toBe("warning");
+	});
+
+	it("leaves a host that reports no UI alone", async () => {
+		const h = manualHarness();
+		h.ctx.hasUI = false;
+
+		await h.command("now");
+		await h.flush();
+
+		// Scripted runs are promised to this package untouched, and a command reaching a
+		// session with no UI is the only way one could get here.
+		expect(h.calls).toEqual([]);
 	});
 
 	it("refuses without a captured body, and spends no budget doing it", async () => {
@@ -1164,6 +1234,44 @@ describe("auto-title context overflow", () => {
 
 		expect(h.calls).toHaveLength(TITLE_MAX_LAUNCHES);
 		expect(h.notices.filter((n) => n.type === "warning")).toHaveLength(1);
+	});
+
+	it("keeps the whole launch budget after a rate limit that only sounds like an overflow", async () => {
+		const h = makeHarness({
+			conversation: { model: "qwen3", messages: [{ role: "user", content: "hello" }] },
+			generate: async () => {
+				throw new Error("HTTP 429: Too many tokens per minute, please wait before trying again.");
+			},
+		});
+
+		for (let i = 0; i < TITLE_MAX_LAUNCHES; i++) {
+			await h.dispatch("agent_settled", {});
+			await h.flush();
+		}
+
+		// "Too many tokens" is a rate limiter's sentence as often as a context engine's,
+		// and reading it as one ends titling for the session and tells the user their
+		// conversation is too big, which is a confident and wrong thing to say.
+		expect(h.calls).toHaveLength(TITLE_MAX_LAUNCHES);
+		expect(h.notices.some((n) => n.message.includes("Too many tokens per minute"))).toBe(true);
+		expect(h.notices.some((n) => n.message.includes("no longer fits"))).toBe(false);
+	});
+
+	it("asks again after a compaction, which is the fix the notice recommends", async () => {
+		const h = overflowing();
+
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+		expect(h.calls).toHaveLength(1);
+
+		// Compaction makes the conversation smaller, which is exactly what the overflow
+		// notice tells the user to do. A session that cannot notice that would sit out
+		// the rest of its life on the strength of one rejected request.
+		await h.dispatch("session_compact", { reason: "threshold", willRetry: false });
+		await h.dispatch("agent_settled", {});
+		await h.flush();
+
+		expect(h.calls).toHaveLength(2);
 	});
 });
 

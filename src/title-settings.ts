@@ -14,12 +14,11 @@ import { dirname, join } from "node:path";
 export const SETTINGS_BASENAME = "pi-llama-cpp-extras.json";
 
 /**
- * Ticket 02 decision: on by default. Installing this package starts a title
- * request after the first turn of a new session; `/auto-title off` is what
- * stops it. A fresh install is not silent about GPU use, so say so in the
- * README and the CHANGELOG.
+ * Off by default: a fresh install never spends GPU time on a title request
+ * until the user opts in with `/auto-title` (which toggles) or
+ * `/auto-title on`. Deleting the settings file restores this default.
  */
-export const DEFAULT_AUTO_TITLE = true;
+export const DEFAULT_AUTO_TITLE = false;
 
 /** Where the settings file for this package lives. */
 export function settingsPath(agentDir: string): string {
@@ -27,8 +26,10 @@ export function settingsPath(agentDir: string): string {
 }
 
 /**
- * Read the toggle. A missing, unreadable, or malformed file falls back to the
- * default, so a broken file never silently turns the feature off.
+ * Read the toggle. A missing, unreadable, or malformed file falls back to
+ * `DEFAULT_AUTO_TITLE`, which is off, so a broken file leaves this package inert
+ * rather than spending the user's GPU time on their silence. `/auto-title status`
+ * prints the file path, which is how a silently broken file gets found.
  */
 export function readAutoTitle(path: string, fallback: boolean = DEFAULT_AUTO_TITLE): boolean {
 	let parsed: unknown;

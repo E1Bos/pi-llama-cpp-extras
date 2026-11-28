@@ -45,13 +45,17 @@ describe("PrefillProgressTracker", () => {
 		expect(messages.at(-1)).toMatch(/Prefilling\.\.\..*50%.*tok\/s/);
 	});
 
-	it("shows a tok/s suffix when time is provided", () => {
+	it("computes the ETA and tok/s from the request's running average", () => {
 		const messages: (string | null)[] = [];
 		const tracker = new PrefillProgressTracker((m) => messages.push(m));
-		feed(tracker, progress(1000, 500, 1000));
-		// After a second progress event we get the rate window populated.
+		// 400 of 1000 tokens in 2s: 200 tok/s, and 600 left at that rate is 3s.
+		feed(tracker, progress(1000, 400, 2000));
+		expect(messages.at(-1)).toBe(expected(40, 8, "3s · 200.0 tok/s"));
+
+		// The rate is the cumulative average, so one fast interval cannot swing the
+		// countdown: 600 in 2s is still 300 tok/s, and 400 left is still ~1s.
 		feed(tracker, progress(1000, 600, 2000));
-		expect(messages.at(-1)).toMatch(/Prefilling\.\.\./);
+		expect(messages.at(-1)).toBe(expected(60, 12, "1s · 300.0 tok/s"));
 	});
 
 	it("renders prefill-complete as null", () => {

@@ -60,11 +60,22 @@ export const TITLE_MAX_WORDS = 8;
 
 /**
  * Output budget. Prefill is free once the request continues the conversation, so
- * the whole cost is generation, and thinking is capped separately by
- * `TITLE_THINKING_BUDGET_TOKENS`. A label is a handful of tokens, thinking is
- * capped at 64, and the rest is headroom for a model that pads the line.
+ * the whole cost is generation, thinking is capped separately by
+ * `TITLE_THINKING_BUDGET_TOKENS`, and generation stops here regardless, so a
+ * thinking budget larger than this is inert.
+ *
+ * This budget is also what makes the request *too long* for a small server: the
+ * engine refuses a request whose prompt plus this many output tokens exceeds its
+ * `n_ctx`, so every token here is borrowed from the session's headroom. The label
+ * is a handful of tokens, thinking is capped at 512, and the remaining 256 is
+ * space for a model that pads the line.
+ *
+ * Measured on a local engine at a 64-token thinking budget: 72 completion tokens
+ * in 0.76 s for a label, against 116 tokens in 1.4 s uncapped. The 512 below is an
+ * allowance for a model that reasons before naming, not a measured figure, and it
+ * is the ceiling above which a small-context server refuses the replay.
  */
-export const TITLE_MAX_TOKENS = 256;
+export const TITLE_MAX_TOKENS = 768;
 
 /**
  * Ceiling on reasoning tokens for the title request, sent as both field names
@@ -78,8 +89,15 @@ export const TITLE_MAX_TOKENS = 256;
  * `chat_template_kwargs.enable_thinking`) re-render the prompt tens of tokens
  * shorter, which throws away the title's cache and the user's next message with
  * it. They are why this module does not use them.
+ *
+ * 64 is the value the timings above were measured at. 512 leaves room for a model
+ * that thinks before naming a session, at the price of up to eight times the
+ * reasoning tokens on the user's only server slot: this constant exists to hold
+ * that down, and raising it trades the user's GPU queue for a label. A model that
+ * still answers `reasoning-only` shows up as that problem kind, whose notice names
+ * this budget as the thing to raise.
  */
-export const TITLE_THINKING_BUDGET_TOKENS = 64;
+export const TITLE_THINKING_BUDGET_TOKENS = 512;
 
 /**
  * Wall-clock deadline for one attempt. With thinking capped and a label of a
@@ -88,8 +106,24 @@ export const TITLE_THINKING_BUDGET_TOKENS = 64;
  */
 export const TITLE_TIMEOUT_MS = 30_000;
 
-/** Launches allowed per session, so an unreachable server cannot cost a request per turn. */
+/**
+ * Launches a session may be charged for, so an unreachable server cannot cost a
+ * request per turn. Cancelled launches hand theirs back (see `abortInflight`),
+ * which is what stops a fast typist from spending the whole budget on requests a
+ * new turn threw away, and is also why this ceiling alone does not bound the
+ * number of requests: `TITLE_MAX_STARTS` does that.
+ */
 export const TITLE_MAX_LAUNCHES = 3;
+
+/**
+ * Hard ceiling on requests actually started for one session, refunds included.
+ * Without it the refund above is a loop guard that never closes: settle, launch,
+ * the user's next message cancels it, the launch comes back, and the session
+ * spends a doomed title request on every remaining turn. Twice the charged
+ * budget, so the honest "I cancelled by accident" case is never the one that
+ * trips.
+ */
+export const TITLE_MAX_STARTS = 6;
 
 /** Control characters that survive in transcripts, minus tab and newline. */
 const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
@@ -181,12 +215,6 @@ export interface ModelReplyShape {
 	reasoningChars: number;
 	/** Tool calls the model made instead of answering. */
 	toolCalls: number;
-	/**
-	 * The server's `finish_reason`, when it reported one. Carried so a caller can
-	 * describe a reply that was cut off; `classifyTitle` does not reject a label
-	 * for it, because a first line that arrived is all a title needs.
-	 */
-	finishReason: string | undefined;
 }
 
 const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
@@ -226,7 +254,5 @@ export function classifyTitle({ text, reasoningChars, toolCalls }: ModelReplySha
 	if (firstLine.length > TITLE_MAX_CHARS || wordCount(title) > TITLE_MAX_WORDS) {
 		return { title: "", problem: "verbose" };
 	}
-	// `finishReason: "length"` is not a reason to throw a label away: the first
-	// line arrived, which is all a title needs.
 	return { title, problem: undefined };
 }

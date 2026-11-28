@@ -2,7 +2,7 @@
 
 Extras for the [pi-llama-cpp](https://github.com/gsanhueza/pi-llama-cpp) Pi extension.
 
-Requires `pi-llama-cpp >= 0.17.0` to be installed (older versions work when a server URL is configured explicitly). This package installs alongside pi-llama-cpp and adds extras without forking it. The progress display needs no switch; automatic session titles are on after install and come off with `/auto-title off`.
+Requires `pi-llama-cpp >= 0.17.0` to be installed (older versions work when a server URL is configured explicitly). This package installs alongside pi-llama-cpp and adds extras without forking it. The progress display needs no switch; automatic session titles are off after install and come on with `/auto-title`.
 
 ## Demo
 
@@ -25,17 +25,17 @@ A session with no name is listed by its first prompt, which is how "Chat" and "D
 
 It runs in the TUI and in RPC hosts such as pi web. Scripted runs (`pi --print`, `--mode json`) are left alone: their sessions are usually throwaway, and naming them spends the same GPU time as naming something you are looking at.
 
-`/auto-title status` shows the current state and the settings file. `/auto-title on` and `/auto-title off` switch it. On is the default, so installing this package does add a small request after your first turn; `off` means it never touches session titles on its own. `/auto-title now` asks for a fresh label for the session you are in and renames it, whether or not it already had one, and works with the toggle off.
+`/auto-title` with no argument toggles it on and off; `/auto-title on` and `/auto-title off` set it explicitly, and `/auto-title status` shows the current state and the settings file. Off is the default, so installing this package does nothing until you opt in. `/auto-title now` asks for a fresh label for the session you are in and renames it, whether or not it already had one, and works with the toggle off.
 
 - **It keeps your prompt cache.** The request continues the conversation the server is already holding, so it prefills a few dozen tokens and your next message keeps its cache. A title request written as its own small prompt looks harmless and is not: it wipes the prefix, and the next message re-evaluates the whole session. Measured on a local engine, the same follow-up message cost 1601 of 1601 tokens with a separate title prompt and 88 of 1130 with this one.
 - **Once per session.** It waits for the turn to settle instead of firing when you submit, so it does not queue behind your own request for a server slot. `/auto-title now` is the exception, and it refuses while a turn is running for the same reason.
-- **Bounded.** One launch of at most two requests, a 64-token thinking budget inside a 256-token output ceiling, three launches at most per session, and one warning per kind of failure. `/auto-title now` is not bounded by the three, because a request you typed is not the loop the cap exists to stop.
-- **Stops when the session outgrows the server.** The title request replays the whole conversation, so a long session can be rejected for not fitting the context, and that does not heal by trying again. You get one notice saying so, and titling for that session stops, `/auto-title now` included.
-- **Yours.** A session you named yourself, with `/name` or in the resume picker, is never renamed on its own. A rename that lands while the title is on its way still wins, even for `/auto-title now`.
-- **Relabel on request.** A session can drift from the label it earned on its first turn, and a label you liked can be worth getting back. `/auto-title now` prints the old label and the new one, so the old one can be retyped from the notice, and `/name` is the undo.
+- **Bounded.** At most two requests per launch, a 512-token thinking budget inside a 768-token output ceiling, three launches at most per session, six requests at most started for one session (a launch cancelled by your next message hands its attempt back, and without the hard ceiling that refund would never run out), and one warning per kind of failure. `/auto-title now` is bounded by none of them, because a request you typed is not the loop the caps exist to stop.
+- **Stops when the session outgrows the server.** The title request replays the whole conversation, so a long session can be rejected for not fitting the context, and that does not heal by trying again. You get one notice saying so, and titling for that session stops, `/auto-title now` included. Compacting the session starts it again, because that is the fix the notice recommends.
+- **Yours.** A session you named yourself, with `/name` or in the resume picker, is never renamed on its own. A rename that lands while the title is on its way still wins, even for `/auto-title now`. Clearing a name puts the session back in the pool, whoever put it there.
+- **Relabel on request.** A session can drift from the label it earned on its first turn, and a label you liked can be worth getting back. `/auto-title now` prints the old label and the new one, so the old one can be retyped from the notice, and `/name` is the undo. In a session this package has not seen a request for yet, usually one you resumed, it asks for one message first: see below.
 - **Local only.** It runs when the session's model is on a llama.cpp server this package resolved. Sessions on other providers are left alone.
 
-Whatever the model returns is cleaned before use: first line only, quotes and markdown stripped, at most 40 characters. The request inherits the session's thinking level. If it fails or comes back empty you get one warning, then it stops trying for that session.
+Whatever the model returns is cleaned before use: first line only, quotes and markdown stripped, at most 40 characters. A replay would otherwise inherit whatever thinking level the session was running at, so the request budgets its own reasoning. If it fails or comes back with something that is not a label, you get one warning naming which kind of failure it was, then it stops trying for that session.
 
 ## Installation
 
@@ -45,7 +45,7 @@ pi install npm:pi-llama-cpp-extras
 
 It reads the same server configuration pi-llama-cpp uses (`llamaSettings.servers` or the legacy `llamaServerUrl`). With nothing configured it falls back to pi-llama-cpp's own default, `http://127.0.0.1:9931`.
 
-`/auto-title` writes `<agent-dir>/extensions/pi-llama-cpp-extras.json`, which holds `{ "autoTitle": true | false }` and is read on every check, so editing it takes effect without a reload. Deleting the file restores the default (on).
+`/auto-title` writes `<agent-dir>/extensions/pi-llama-cpp-extras.json`, which holds `{ "autoTitle": true | false }` and is read on every check, so editing it takes effect without a reload. Deleting the file restores the default (off).
 
 ## Requirements
 

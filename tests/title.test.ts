@@ -19,7 +19,6 @@ const shape = (over: Partial<ModelReplyShape> = {}): ModelReplyShape => ({
 	text: "",
 	reasoningChars: 0,
 	toolCalls: 0,
-	finishReason: "stop",
 	...over,
 });
 
@@ -113,10 +112,10 @@ describe("classifyTitle", () => {
 		expect(classifyTitle(shape({ text: '"KV cache reuse"' })).title).toBe("KV cache reuse");
 	});
 
-	it("accepts a label that arrived before the cut-off", () => {
-		// `length` only says the model kept talking after the first line. A label is
-		// still a label.
-		expect(classifyTitle(shape({ text: "KV cache reuse\nAnd then it carried on", finishReason: "length" }))).toEqual({
+	it("accepts a label followed by more talk", () => {
+		// A second line says the model kept talking after the first. A label is
+		// still a label, and the first line is the label.
+		expect(classifyTitle(shape({ text: "KV cache reuse\nAnd then it carried on" }))).toEqual({
 			title: "KV cache reuse",
 			problem: undefined,
 		});
@@ -131,14 +130,14 @@ describe("classifyTitle", () => {
 	});
 
 	it("tells a model that thought itself out of its budget from one that said nothing", () => {
-		expect(classifyTitle(shape({ text: "", reasoningChars: 900, finishReason: "length" }))).toEqual({
+		expect(classifyTitle(shape({ text: "", reasoningChars: 900 }))).toEqual({
 			title: "",
 			problem: "reasoning-only",
 		});
 	});
 
 	it("names a tool call as its own failure", () => {
-		expect(classifyTitle(shape({ text: "", toolCalls: 1, finishReason: "tool_calls" }))).toEqual({
+		expect(classifyTitle(shape({ text: "", toolCalls: 1 }))).toEqual({
 			title: "",
 			problem: "tool-call",
 		});
@@ -197,9 +196,15 @@ describe("title wording and caps", () => {
 	});
 
 	it("budgets a label plus a capped amount of thinking", () => {
+		// A reasoning budget larger than the output budget is inert: the generation
+		// ceiling stops the request before the reasoning ceiling can.
 		expect(TITLE_THINKING_BUDGET_TOKENS).toBeLessThan(TITLE_MAX_TOKENS);
-		// A label plus its newline, with room for a model that pads the line.
-		expect(TITLE_MAX_TOKENS).toBeLessThanOrEqual(512);
+		// A label plus its newline on top of the thinking budget, with room for a
+		// model that pads the line.
+		expect(TITLE_MAX_TOKENS - TITLE_THINKING_BUDGET_TOKENS).toBeGreaterThanOrEqual(128);
+		// The output budget is what the engine compares the replay against, so a
+		// ceiling this size still leaves a small-context server room to answer.
+		expect(TITLE_MAX_TOKENS).toBeLessThanOrEqual(1536);
 	});
 
 	it("keeps the deadline a stall detector now that generation is capped", () => {
