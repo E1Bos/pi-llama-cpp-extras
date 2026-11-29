@@ -29,7 +29,7 @@ Automatically names sessions based on model responses.
 
 ## Demo
 
-![Live progress display](docs/media/progress-demo.gif)
+![Live progress display](docs/media/demo.gif)
 
 ## Installation
 

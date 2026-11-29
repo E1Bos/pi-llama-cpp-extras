@@ -100,6 +100,16 @@ describe("buildReplayBody", () => {
 		expect(body.reasoning_effort).toBe("medium");
 	});
 
+	it("carries the captured chat_template_kwargs through untouched", () => {
+		// Whatever template kwargs the agent request sent (including this
+		// package's preserve-reasoning edit) belong to the prompt the server
+		// evaluated. Dropping them re-renders the conversation and evicts the
+		// prefix; the replay inherits them from the capture, never invents them.
+		const kwargs = { enable_thinking: true, preserve_reasoning: true, preserve_thinking: true };
+		const body = buildReplayBody({ ...CONVERSATION, chat_template_kwargs: kwargs }, "qwen3-current");
+		expect(body.chat_template_kwargs).toEqual(kwargs);
+	});
+
 	it("sets the sampling and budget fields that do not reach the template", () => {
 		const body = replay();
 		expect(body.stream).toBe(false);

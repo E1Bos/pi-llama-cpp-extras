@@ -54,6 +54,41 @@ import { resolveLlamaServers } from "./discovery";
 import { WorkingMessageDisplay } from "./progress";
 import { createProgressStreamSimple } from "./stream";
 
+/**
+ * Keep earlier turns' thinking in the prompt across requests.
+ *
+ * Pi replays every assistant turn's thinking as `reasoning_content`, and
+ * Gemma-family chat templates render that content only while the message
+ * follows the last user message (or the template's preserve switch is on).
+ * Without the switch, the first request after a turn boundary re-renders the
+ * shared prefix without those thinking blocks, the server's longest-prefix
+ * reuse dies where the first thinking block used to be, and every later turn
+ * re-prefills the session (measured on basalt/Gemma 4: reuse collapsing to
+ * the system prompt, per user turn). The same gate flips between the agent's
+ * body and a replay that appends one user turn, which is the auto-title
+ * re-prefill in `.scratch/auto-title-reprefill/diagnosis.md`.
+ *
+ * The variable's name differs per server family, and unknown template kwargs
+ * are ignored on both, so we send both: basalt reads `preserve_reasoning`
+ * (llama.cpp's `/props` spelling) and maps it to the template's
+ * `preserve_thinking`; llama.cpp passes `chat_template_kwargs` through to
+ * the template, which names the variable `preserve_thinking`.
+ *
+ * Merged, never replaced: pi-llama-cpp's own `chat_template_kwargs`
+ * (`enable_thinking: false` when thinking is off) must survive alongside.
+ */
+function withPreserveReasoning(payload: Record<string, unknown>): Record<string, unknown> {
+	const existing = payload.chat_template_kwargs;
+	const kwargs =
+		typeof existing === "object" && existing !== null && !Array.isArray(existing)
+			? (existing as Record<string, unknown>)
+			: {};
+	return {
+		...payload,
+		chat_template_kwargs: { ...kwargs, preserve_reasoning: true, preserve_thinking: true },
+	};
+}
+
 export interface EntryDeps extends Omit<Partial<AutoTitleDeps>, "providerIds" | "conversation"> {
 	/** Reads the project settings (default: pi's project settings). */
 	projectSettings?: () => Record<string, unknown> | null;
@@ -121,19 +156,24 @@ export function createEntry(deps: EntryDeps = {}) {
 		// handlers: each one receives the previous handler's returned
 		// payload, so this edit composes with pi-llama-cpp's own
 		// thinking-budget edits (verified against pi 1.5.0).
-		//
-		// A later extension's edit lands after ours, so the snapshot can be the
-		// pre-edit body. That is fine for a replay: the edits extensions make here
-		// are sampling budgets, and the cached prefix depends on the messages and
-		// tools, which are what we copy.
 		pi.on("before_provider_request", (event, ctx) => {
 			// `ctx.model` is the model the request is about to use; for
 			// llama.cpp models its provider is one of the resolved ids.
 			const provider = ctx.model?.provider;
 			if (provider && providerIds.has(provider)) {
-				const snapshot = snapshotRequestBody(event.payload);
+				// Snapshot the *edited* body, not the pre-edit one. The replay
+				// has to render exactly as the server saw the agent's request, and
+				// our edit reaches the chat template, so it belongs in the capture.
+				// (A pre-edit snapshot replayed a prompt the server had never
+				// evaluated, which is what cost Gemma 4 sessions their cache; see
+				// `.scratch/auto-title-reprefill/diagnosis.md`.)
+				const payload = withPreserveReasoning({
+					...(event.payload as Record<string, unknown>),
+					return_progress: true,
+				});
+				const snapshot = snapshotRequestBody(payload);
 				if (snapshot) conversation = snapshot;
-				return { ...(event.payload as Record<string, unknown>), return_progress: true };
+				return payload;
 			}
 			return event.payload;
 		});

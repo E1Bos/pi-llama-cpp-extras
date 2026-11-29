@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **Lost prompt cache on Gemma (and similar) servers with thinking models.** Pi replays every
+  assistant turn's thinking, and Gemma-family chat templates render it only for the current turn.
+  At each turn boundary — and at every auto-title replay, which appends a user turn — the shared
+  prefix re-rendered without those thinking blocks, so the server dropped the cache and the whole
+  session re-prefilled. Agent requests now send `chat_template_kwargs` with
+  `preserve_reasoning`/`preserve_thinking` (basalt and llama.cpp name it differently; unknown keys
+  are ignored), keeping earlier thinking rendered, and the title replay inherits the same kwargs
+  from the captured body. Fixes the per-turn re-prefill and the auto-title re-prefill on
+  basalt/Gemma 4; see `.scratch/auto-title-reprefill/diagnosis.md`.
+
 ## [1.2.0] - 2026-11-28
 
 ### Added

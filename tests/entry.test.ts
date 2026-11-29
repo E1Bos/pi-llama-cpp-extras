@@ -270,7 +270,7 @@ describe("extension entry", () => {
 		expect(workingMessages.at(-1)).toBeUndefined();
 	});
 
-	it("scopes return_progress: true onto resolved provider ids and passes others through", () => {
+	it("scopes the agent-request edits onto resolved provider ids and passes others through", () => {
 		const { pi, handlers } = makeFakePi();
 		createEntry({
 			projectSettings: () => null,
@@ -288,13 +288,17 @@ describe("extension entry", () => {
 		const handler = handlers.get("before_provider_request")?.[0];
 		expect(handler).toBeDefined();
 
-		// A custom-id provider gets the flag on a new payload object.
+		// A custom-id provider gets the edits on a new payload object. The
+		// preserve kwargs keep earlier turns' thinking rendered so the shared
+		// prefix survives across turn boundaries (see index.ts);
+		// the alias covers both spelling families, unknown keys are ignored.
+		const preserve = { preserve_reasoning: true, preserve_thinking: true };
 		const customEvent: BeforeProviderRequestEvent = {
 			type: "before_provider_request",
 			payload: { messages: [] },
 		};
 		const result = handler!(customEvent, { model: { provider: "local" } });
-		expect(result).toEqual({ messages: [], return_progress: true });
+		expect(result).toEqual({ messages: [], return_progress: true, chat_template_kwargs: preserve });
 		// The original payload is not mutated.
 		expect(customEvent.payload).toEqual({ messages: [] });
 
@@ -305,7 +309,19 @@ describe("extension entry", () => {
 		};
 		expect(
 			handler!(prefixedEvent, { model: { provider: "llama-server=http://10.0.0.5:8080" } }),
-		).toEqual({ messages: [], return_progress: true });
+		).toEqual({ messages: [], return_progress: true, chat_template_kwargs: preserve });
+
+		// A `chat_template_kwargs` another extension set (pi-llama-cpp turns
+		// thinking off this way) is merged into, not replaced.
+		const offEvent: BeforeProviderRequestEvent = {
+			type: "before_provider_request",
+			payload: { messages: [], chat_template_kwargs: { enable_thinking: false } },
+		};
+		expect(handler!(offEvent, { model: { provider: "local" } })).toEqual({
+			messages: [],
+			return_progress: true,
+			chat_template_kwargs: { enable_thinking: false, ...preserve },
+		});
 
 		// Non-llama requests pass through unchanged (identity), including
 		// ids that merely contain "llama-server=" or resemble a resolved id.
@@ -328,7 +344,7 @@ describe("extension entry", () => {
 	});
 
 	it("auto-titles a llama.cpp session through the composed entry", async () => {
-		const requested: Array<{ provider: string }> = [];
+		const requested: Array<{ provider: string; conversation: unknown }> = [];
 		const { pi, emit, session } = makeFakePi();
 		createEntry({
 			projectSettings: () => null,
@@ -336,7 +352,10 @@ describe("extension entry", () => {
 			env: {},
 			isEnabled: () => true,
 			generate: async (request) => {
-				requested.push({ provider: request.model.provider });
+				requested.push({
+					provider: request.model.provider,
+					conversation: request.conversation.chat_template_kwargs,
+				});
 				return titled("Rename sessions");
 			},
 		})(pi);
@@ -351,6 +370,9 @@ describe("extension entry", () => {
 		await flush();
 
 		expect(requested.map((r) => r.provider)).toEqual(["local"]);
+		// The replay carries the template kwargs the agent request sent, so it
+		// renders exactly as the server evaluated the conversation.
+		expect(requested[0].conversation).toEqual({ preserve_reasoning: true, preserve_thinking: true });
 		expect(session.set).toEqual(["Rename sessions"]);
 	});
 
