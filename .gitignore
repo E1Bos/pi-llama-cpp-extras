@@ -20,3 +20,4 @@ AGENTS.md
 # Agent docs (local-only)
 docs/agents
 /pi-session-*.html
+.pi/
