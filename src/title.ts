@@ -197,7 +197,13 @@ export function cleanTitle(raw: string, maxChars = TITLE_MAX_CHARS): string {
  * different server behaviour, so each gets its own notice and its own warning
  * slot rather than one catch-all the user cannot act on.
  */
-export type TitleProblem = "empty" | "reasoning-only" | "tool-call" | "declined" | "structured" | "verbose";
+export type TitleProblem =
+	| "empty"
+	| "reasoning-only"
+	| "tool-call"
+	| "declined"
+	| "verbose"
+	| "unparsed";
 
 /** What the model's answer tells us about itself. */
 export interface TitleReply {
@@ -219,12 +225,19 @@ export interface ModelReplyShape {
 
 const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
-/** Is `text` structured markup rather than a label? */
-function looksStructured(text: string): boolean {
-	if (/^[{[]/.test(text)) return true;
-	if (/["“][^"”]{1,30}["”]\s*:/.test(text)) return true;
-	return /^\|/.test(text);
-}
+/**
+ * Fragments of a thinking channel that are still in `message.content` when a server
+ * hands back the model's reasoning unparsed: the channel and think tags, in both their
+ * head and their tail form. The tail forms matter because `DECORATION` strips a leading
+ * `<`, which turns `<|channel>thought` into `|channel>thought` and leaves something that
+ * looks exactly like a two-word label.
+ *
+ * A reply opening with one of these is a server that did not parse its own thinking
+ * format, not a model that named the session badly. Measured on llama.cpp v1.0.0: a
+ * request-level stop string ends the completion inside the thought block, the parser
+ * then has nothing to return, and the server puts the raw text in `content`.
+ */
+const THINKING_MARKER = /<\||<[/]?think|[/]think|[/|]channel[|>]|<channel[/|]/i;
 
 /**
  * Decide whether a chat reply is a usable session label, and if not, why.
@@ -243,10 +256,13 @@ export function classifyTitle({ text, reasoningChars, toolCalls }: ModelReplySha
 		return { title: "", problem: "empty" };
 	}
 	const firstLine = trimmed.split(/\r?\n/)[0] ?? "";
+	// Only the line we would have used. A marker after a usable first line means the model
+	// padded its answer; a marker where the label should be means the server leaked its
+	// thinking into the content, and the line below it is thought text rather than a title.
+	if (THINKING_MARKER.test(firstLine)) return { title: "", problem: "unparsed" };
 	const title = cleanTitle(trimmed);
 	if (!title) return { title: "", problem: "empty" };
 	if (toolCalls > 0) return { title, problem: "tool-call" };
-	if (looksStructured(title) || looksStructured(firstLine)) return { title: "", problem: "structured" };
 	if (DECLINED.some((pattern) => pattern.test(title)) || title.endsWith(":")) {
 		return { title: "", problem: "declined" };
 	}

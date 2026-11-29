@@ -119,7 +119,16 @@ describe("buildReplayBody", () => {
 		expect(body.reasoning_budget_tokens).toBe(TITLE_THINKING_BUDGET_TOKENS);
 		expect(body.thinking_budget_tokens).toBe(TITLE_THINKING_BUDGET_TOKENS);
 		expect(body).not.toHaveProperty("stream_options");
-		expect(body.stop).toEqual(["\n"]);
+	});
+
+	it("sends no stop sequence of its own", () => {
+		// llama.cpp matches request stop strings against the raw generated stream, ahead of
+		// its thinking parser, so the old `stop: ["\n"]` ended the title request at the
+		// first newline inside the thought block: 4 completion tokens, empty `content`, and
+		// a `reasoning_content` of "Thinking Process:". basalt applies stop strings to
+		// answer text only and was unaffected. cleanTitle keeps the first line regardless,
+		// so the stop bought nothing but the failure.
+		expect(replay()).not.toHaveProperty("stop");
 	});
 
 	it("caps thinking by token budget rather than by switching thinking off", () => {
@@ -163,7 +172,10 @@ describe("buildReplayBody", () => {
 		expect(body).not.toHaveProperty("max_tokens");
 	});
 
-	it("keeps a stop sequence the agent already set", () => {
+	it("inherits a stop sequence the agent request already carried", () => {
+		// Inherited, never added: the agent's own request had to live with that stop, so a
+		// replay that dropped it would not be answering as the session was answered. A body
+		// without one gets none (see "sends no stop sequence of its own").
 		const body = buildReplayBody({ ...CONVERSATION, stop: ["</s>"] }, "qwen3-current");
 		expect(body.stop).toEqual(["</s>"]);
 	});

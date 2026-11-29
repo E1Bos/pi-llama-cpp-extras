@@ -160,12 +160,37 @@ describe("classifyTitle", () => {
 		});
 	}
 
-	const STRUCTURED = ['{"title": "Debug login flow"}', "[KV cache]", '"title": "rename sessions"'];
-	for (const reply of STRUCTURED) {
-		it(`rejects ${JSON.stringify(reply.slice(0, 30))} as markup rather than a label`, () => {
-			expect(classifyTitle(shape({ text: reply })).problem).toBe("structured");
+	/**
+	 * A server that failed to parse its own thinking format hands the thought block back in
+	 * `message.content`. llama.cpp v1.0.0 did this once a title request was cut inside a
+	 * thought: `content` came back as `<|channel>thought`, and its cleaned-up form is only
+	 * two words and 17 characters, so without this check it became the session name.
+	 */
+	const LEAKED_THINKING = [
+		"<|channel>thought\nThe user asked about a git repo",
+		"|channel>thought",
+		"<think>\nFirst I should read the file.",
+		"<channel|>then it carried on",
+	];
+	for (const reply of LEAKED_THINKING) {
+		it(`rejects ${JSON.stringify(reply.slice(0, 30))} as thinking the server did not parse`, () => {
+			expect(classifyTitle(shape({ text: reply })).problem).toBe("unparsed");
 		});
 	}
+
+	it("accepts a label that was padded with a marker below the first line", () => {
+		// Only the line we would have used is checked. Padding after a usable label is the
+		// model rambling, and the label above it is still the label.
+		expect(classifyTitle(shape({ text: "KV cache reuse\n<|channel>thought\nmore thinking" })).title).toBe(
+			"KV cache reuse",
+		);
+	});
+
+	it("accepts markup rather than reporting a parse error", () => {
+		// A model that answers in braces chose a format; that is not a server failure, and
+		// `cleanTitle` keeps whatever label it can read out of it.
+		expect(classifyTitle(shape({ text: "[KV cache]" })).problem).toBeUndefined();
+	});
 
 	it("rejects prose that had to be clipped to fit", () => {
 		const prose =

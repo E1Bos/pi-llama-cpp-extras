@@ -13,6 +13,16 @@
   are ignored), keeping earlier thinking rendered, and the title replay inherits the same kwargs
   from the captured body. Fixes the per-turn re-prefill and the auto-title re-prefill on
   basalt/Gemma 4; see `.scratch/auto-title-reprefill/diagnosis.md`.
+- **Auto-title failing on llama.cpp with thinking models.** The title request sent `stop: ["\n"]`, and
+  llama.cpp matches request stop strings against the raw generated stream, before it parses thinking out of
+  it. With thinking on, the request ended at the first newline inside the thought block: `content` came back
+  empty next to a full `reasoning_content` (`the model thought without ever writing a title`), or, on Gemma
+  4, came back as unparsed `<|channel>thought`, which `cleanTitle` turned into the session name. The title
+  request now sends no stop sequence of its own, and a stop the agent request itself carried is still
+  inherited. `classifyTitle` rejects a reply that opens with a thinking marker as the new `unparsed` kind
+  rather than naming the session from it; the `structured` kind is gone, since markup or JSON in a reply is
+  whatever `cleanTitle` can read out of it, not a server failure. Verified against llama.cpp v1.0.0 and
+  basalt; see `.scratch/parse-errors.md`.
 
 ## [1.2.0] - 2026-11-28
 

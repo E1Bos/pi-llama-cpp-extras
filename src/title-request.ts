@@ -143,7 +143,16 @@ export function buildReplayBody(
 	// measured 272 to 398 completion tokens against 5 to 8 with the cap on.
 	body.reasoning_budget_tokens = TITLE_THINKING_BUDGET_TOKENS;
 	body.thinking_budget_tokens = TITLE_THINKING_BUDGET_TOKENS;
-	if (!("stop" in conversation)) body.stop = ["\n"];
+	// No stop sequence of our own, ever. It reads as a cheap way to end the label at its
+	// first line, and `cleanTitle` already keeps only that line, but llama.cpp matches
+	// request stop strings against the raw generated stream, before it parses thinking
+	// out of it. With thinking on, the first newline the model writes is inside its
+	// thought block, so the completion ends there and the label never arrives: measured
+	// 4 completion tokens, empty `content`, and `reasoning_content` holding "Thinking
+	// Process:". basalt is the safer of the two (it stops answer text only) and still
+	// needs nothing from us here. A stop the agent request itself carried stays in the
+	// replay through the spread above, because that request already had to live with it.
+
 	// Streaming-only field, meaningless once the reply is awaited in one piece.
 	delete body.stream_options;
 	return body;

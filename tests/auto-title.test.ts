@@ -410,7 +410,7 @@ describe("auto-title", () => {
 		["tool-call", "called a tool instead"],
 		["declined", "wrote about the task"],
 		["verbose", "wrote a sentence"],
-		["structured", "markup or JSON"],
+		["unparsed", "thinking inside its reply"],
 	];
 	for (const [problem, wording] of REPLY_FAILURES) {
 		it(`says which kind of reply failed, when it is ${problem}`, async () => {

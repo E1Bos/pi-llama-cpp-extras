@@ -268,7 +268,7 @@ const PROBLEM_NOTICE: Record<TitleProblem, string> = {
 	"tool-call": "the model called a tool instead of naming the session",
 	declined: "the model wrote about the task instead of a title",
 	verbose: "the model wrote a sentence rather than a label",
-	structured: "the model answered in markup or JSON rather than a label",
+	unparsed: "the server returned the model's thinking inside its reply, so there was no label to read",
 };
 
 /**
