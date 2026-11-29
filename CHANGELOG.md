@@ -1,18 +1,16 @@
 # Changelog
 
-## [Unreleased]
+## [1.2.0] - 2026-11-28
+
+### Added
+
+- **Automatic session titles**: The model running via `llama.cpp` names the session after the first turn.
+  - Title requests preserve the server's conversation cache, and manually named sessions are protected from automatic renaming.
+  - Use `/auto-title` to toggle (off by default), `/auto-title now` to manually trigger a rename, or `on`/`off`/`status` to manage settings.
+- **Refactored progress and thinking counter**: The implementation now uses `onProviderStreamEvent` to ensure `pi` and other extensions receive every chunk.
 
 ### Fixed
 
-- **Lost prompt cache on Gemma (and similar) servers with thinking models.** Pi replays every
-  assistant turn's thinking, and Gemma-family chat templates render it only for the current turn.
-  At each turn boundary — and at every auto-title replay, which appends a user turn — the shared
-  prefix re-rendered without those thinking blocks, so the server dropped the cache and the whole
-  session re-prefilled. Agent requests now send `chat_template_kwargs` with
-  `preserve_reasoning`/`preserve_thinking` (basalt and llama.cpp name it differently; unknown keys
-  are ignored), keeping earlier thinking rendered, and the title replay inherits the same kwargs
-  from the captured body. Fixes the per-turn re-prefill and the auto-title re-prefill on
-  basalt/Gemma 4; see `.scratch/auto-title-reprefill/diagnosis.md`.
 - **Auto-title failing on llama.cpp with thinking models.** The title request sent `stop: ["\n"]`, and
   llama.cpp matches request stop strings against the raw generated stream, before it parses thinking out of
   it. With thinking on, the request ended at the first newline inside the thought block: `content` came back
@@ -23,28 +21,16 @@
   rather than naming the session from it; the `structured` kind is gone, since markup or JSON in a reply is
   whatever `cleanTitle` can read out of it, not a server failure. Verified against llama.cpp v1.0.0 and
   basalt; see `.scratch/parse-errors.md`.
-
-## [1.2.0] - 2026-11-28
-
-### Added
-
-- **Automatic session titles**: The model running via `llama.cpp` names the session after the first turn.
-  - Title requests preserve the server's conversation cache, and manually named sessions are protected from automatic renaming.
-  - Use `/auto-title` to toggle (off by default), `/auto-title now` to manually trigger a rename, or `on`/`off`/`status` to manage settings.
-- **Refactored progress and thinking counter**: The implementation now uses `onProviderStreamEvent` to ensure `pi` and other extensions receive every chunk.
+- **Progress and Thinking Counter**
+  - Improvements to the thinking counter:
+    - No longer swallowed when a request ends in a tool call.
+    - Handles servers that do not emit `prompt_progress`.
+    - Waits for prefill to finish.
 
 ### Changed
 
 - Prefill line metrics (ETA and tok/s) are calculated as a running average of the current request.
 - The prefill bar now defaults to the `pi-llama-cpp` port 9931 instead of 8080.
-
-### Fixed
-
-**Progress and Thinking Counter**
-- Improvements to the thinking counter:
-  - No longer swallowed when a request ends in a tool call.
-  - Handles servers that do not emit `prompt_progress`.
-  - Waits for prefill to finish.
 
 ### Dependencies
 
