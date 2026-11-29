@@ -202,9 +202,8 @@ export class WorkingMessageDisplay {
 	/**
 	 * Target: pi's working message line - the `\u243C Working...` spinner line
 	 * (`ui.setWorkingMessage`), where pi's own default `Working...` text sits.
-	 * Shared across the progress phases (ticket 03's thinking counter reuses
-	 * it); the phases never overlap, so a single message is enough. Clearing
-	 * it restores pi's default working message text.
+	 * It's shared across the progress phases; the phases never overlap, so a single message is enough.
+	 * It restores pi's default working message text.
 	 */
 	private ui: { setWorkingMessage(message?: string): void } | null = null;
 	private active = false;

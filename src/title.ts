@@ -1,5 +1,4 @@
 /**
- * Title logic for automatic session titles (ticket 02).
  *
  * Everything here is data in, data out: the instruction we append, the caps, the
  * cleanup of whatever a model actually sends back, and the verdict on whether
@@ -18,7 +17,6 @@
  * free.
  */
 /**
- * The turn we append to the conversation, which is where the ticket's injected
  * prompt lives in v2. It stays a user turn rather than a second system turn
  * because the chat template already has a system turn at the front, and an
  * unexpected one mid-conversation changes the rendered prefix we are trying to

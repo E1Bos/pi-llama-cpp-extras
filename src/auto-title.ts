@@ -1,5 +1,4 @@
 /**
- * Automatic session titles (ticket 02).
  *
  * A session with no name is labelled in the picker by its first prompt
  * (`session.name ?? session.firstMessage` in Pi's session selector), which is

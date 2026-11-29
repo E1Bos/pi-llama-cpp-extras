@@ -1,6 +1,5 @@
 /**
- * Building and sending the title request without disturbing the server's
- * prompt cache (ticket 02).
+ * Building and sending the title request without disturbing the server's prompt cache.
  *
  * The insight is not about any one server. llama.cpp, llama.cpp forks, vLLM,
  * SGLang and the rest of the OpenAI-compatible local engines all reuse KV from

@@ -1,5 +1,5 @@
 /**
- * Toggle state for automatic session titles (ticket 02).
+ * Toggle state for automatic session titles.
  *
  * Pi does not validate settings files, but `SettingsManager` exposes no setter
  * for a key Pi does not know, so this package keeps its own file at
