@@ -73,17 +73,6 @@ describe("PrefillProgressTracker", () => {
 		expect(messages).toEqual(["Prefilling..."]);
 	});
 
-	it("resets state cleanly for a retry", () => {
-		const messages: (string | null)[] = [];
-		const tracker = new PrefillProgressTracker((m) => messages.push(m));
-		feed(tracker, progress(1000, 500, 1000));
-		expect(messages).toHaveLength(1);
-
-		tracker.reset();
-		feed(tracker, progress(1000, 0, 0));
-		expect(messages.at(-1)).toEqual(expected(0, 0));
-	});
-
 	it("restores the default message (null) on finish", () => {
 		const messages: (string | null)[] = [];
 		const tracker = new PrefillProgressTracker((m) => messages.push(m));

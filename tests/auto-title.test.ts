@@ -9,6 +9,7 @@ import {
 import type { ChatBody, TitleEndpoint } from "../src/title-request";
 import type { TitleProblem, TitleReply } from "../src/title";
 import { TITLE_MAX_LAUNCHES, TITLE_MAX_STARTS, TITLE_TIMEOUT_MS } from "../src/title";
+import { appendHandler, flush, labelled } from "./helpers";
 
 // --- harness -----------------------------------------------------------------
 
@@ -53,9 +54,6 @@ const DEFAULT_CONVERSATION: ChatBody = {
 	reasoning_effort: "medium",
 	stream: true,
 };
-
-/** A reply that says the model answered with `title`. */
-const labelled = (title: string): TitleReply => ({ title, problem: undefined });
 
 function makeHarness(options: HarnessOptions = {}) {
 	const calls: TitleRequest[] = [];
@@ -111,7 +109,7 @@ function makeHarness(options: HarnessOptions = {}) {
 
 	const pi = {
 		on(event: string, handler: AnyHandler) {
-			handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+			appendHandler(handlers, event, handler);
 		},
 		registerCommand(
 			name: string,
@@ -144,11 +142,6 @@ function makeHarness(options: HarnessOptions = {}) {
 		},
 		generate: recordingGenerator,
 	})(pi as unknown as ExtensionAPI);
-
-	/** Let queued microtasks and the entry's promise chain run. */
-	const flush = async () => {
-		for (let i = 0; i < 8; i++) await Promise.resolve();
-	};
 
 	return {
 		ctx,

@@ -334,16 +334,23 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 			if (ctx) inflight.launch.announceCancel(ctx);
 		};
 
+		/** One notice, with the shared prefix. */
+		const notify = (
+			ctx: { ui?: { notify(message: string, type?: string): void } },
+			message: string,
+			type: "info" | "warning" | "error",
+		): void => ctx.ui?.notify(`auto-title: ${message}`, type);
+
 		/** Say something once per kind per session, so a broken server cannot warn every turn. */
 		const noticeOnce = (ctx: ExtensionContext, kind: WarnKind, message: string): void => {
 			if (state.warnedAbout.has(kind)) return;
 			state.warnedAbout.add(kind);
-			ctx.ui?.notify(message, "warning");
+			notify(ctx, message, "warning");
 		};
 
 		const warn = (ctx: ExtensionContext, kind: WarnKind, reason: string): void => {
 			const advice = NO_STOP_ADVICE.has(kind) ? "" : " Use /auto-title off to stop trying.";
-			noticeOnce(ctx, kind, `auto-title: ${clipText(reason)}.${advice}`);
+			noticeOnce(ctx, kind, `${clipText(reason)}.${advice}`);
 		};
 
 		/** The background path: every gate closed, and nothing said unless something is wrong. */
@@ -365,20 +372,21 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 			respectsTakeover: false,
 			// A second `/auto-title now` has to report as loudly as the first, and the
 			// stop-trying advice is advice about something the user just asked for.
-			report: (ctx, _kind, reason) => ctx.ui?.notify(`auto-title: ${clipText(reason)}`, "error"),
+			report: (ctx, _kind, reason) => notify(ctx, clipText(reason), "error"),
 			// Read as a rename, not a status: the old label comes first, so one the user
 			// liked can be retyped from the notice.
 			announce: (ctx, outcome, previousName, title) =>
 				outcome === "unchanged"
-					? ctx.ui?.notify(`auto-title: still ${quoted(title)}. Nothing written.`, "info")
-					: ctx.ui?.notify(
+					? notify(ctx, `still ${quoted(title)}. Nothing written.`, "info")
+					: notify(
+							ctx,
 							previousName
-								? `auto-title: renamed ${quoted(previousName)} → ${quoted(title)}`
-								: `auto-title: named the session ${quoted(title)}`,
+								? `renamed ${quoted(previousName)} → ${quoted(title)}`
+								: `named the session ${quoted(title)}`,
 							"info",
 						),
 			announceCancel: (ctx) =>
-				ctx.ui?.notify("auto-title: your title request was cancelled by a new turn.", "info"),
+				notify(ctx, "your title request was cancelled by a new turn.", "info"),
 		});
 
 		const llamaModel = (ctx: ExtensionContext): Model<Api> | undefined => {
@@ -542,14 +550,15 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 		 */
 		const titleNow = (ctx: ExtensionCommandContext): void => {
 			if (state.inflight) {
-				ctx.ui?.notify("auto-title: a title request is already running.", "info");
+				notify(ctx, "a title request is already running.", "info");
 				return;
 			}
 			// Not a gate the user asked us to drop: the request cannot succeed at all, in
 			// this session, at any length of conversation it now has.
 			if (state.overflowed) {
-				ctx.ui?.notify(
-					"auto-title: this conversation no longer fits the server's context, so a title request would fail the same way it did before. Compact the session, or widen the context window, and ask again.",
+				notify(
+					ctx,
+					"this conversation no longer fits the server's context, so a title request would fail the same way it did before. Compact the session, or widen the context window, and ask again.",
 					"warning",
 				);
 				return;
@@ -559,28 +568,31 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 				// show the answer, so the only thing this can be is a scripted run, which
 				// this package promises to leave alone. The notice is for the host that has a
 				// notice surface but does not think of itself as a UI.
-				ctx.ui?.notify("auto-title: this host has no UI to title through.", "warning");
+				notify(ctx, "this host has no UI to title through.", "warning");
 				return;
 			}
 			if (!ctx.isIdle()) {
-				ctx.ui?.notify(
-					"auto-title: the session is busy, and a title request would queue in front of your answer. Ask again when the turn ends.",
+				notify(
+					ctx,
+					"the session is busy, and a title request would queue in front of your answer. Ask again when the turn ends.",
 					"info",
 				);
 				return;
 			}
 			const model = llamaModel(ctx);
 			if (!model) {
-				ctx.ui?.notify(
-					`auto-title: this session's model is not on a llama.cpp server this package knows about (provider "${ctx.model?.provider ?? "none"}").`,
+				notify(
+					ctx,
+					`this session's model is not on a llama.cpp server this package knows about (provider "${ctx.model?.provider ?? "none"}").`,
 					"warning",
 				);
 				return;
 			}
 			const conversation = conversationOf();
 			if (!conversation) {
-				ctx.ui?.notify(
-					"auto-title: nothing to replay yet, so a title here would evict this session's cache and describe only its first turn. Send a message, then run /auto-title now again.",
+				notify(
+					ctx,
+					"nothing to replay yet, so a title here would evict this session's cache and describe only its first turn. Send a message, then run /auto-title now again.",
 					"warning",
 				);
 				return;

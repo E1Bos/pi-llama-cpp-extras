@@ -188,39 +188,31 @@ export function isContextOverflowError(reason: string): boolean {
 	return CONTEXT_OVERFLOW.some((pattern) => pattern.test(reason));
 }
 
+/**
+ * String-or-parts text from a completion field: a plain string passes through,
+ * an array of parts keeps only what `pick` returns for each object part.
+ */
+function partsText(value: unknown, pick: (part: Record<string, unknown>) => string): string {
+	if (typeof value === "string") return value;
+	if (!Array.isArray(value)) return "";
+	return value
+		.map((part) => (typeof part === "object" && part !== null ? pick(part as Record<string, unknown>) : ""))
+		.filter(Boolean)
+		.join(" ");
+}
+
 /** Text of an OpenAI-style chat completion reply, whatever the model produced. */
-function replyText(message: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown }): string {
-	const content = message.content;
-	if (typeof content === "string") return content;
-	if (Array.isArray(content)) {
-		return content
-			.map((part) => {
-				if (typeof part !== "object" || part === null) return "";
-				const { type, text } = part as { type?: unknown; text?: unknown };
-				return type === "text" && typeof text === "string" ? text : "";
-			})
-			.filter(Boolean)
-			.join(" ");
-	}
-	return "";
+function replyText(message: { content?: unknown }): string {
+	return partsText(message.content, (part) =>
+		part.type === "text" && typeof part.text === "string" ? part.text : "",
+	);
 }
 
 /** Reasoning text, under whichever name the server carried it. */
 function reasoningText(message: { reasoning_content?: unknown; reasoning?: unknown }): string {
-	const value = message.reasoning_content ?? message.reasoning;
-	if (typeof value === "string") return value;
-	if (Array.isArray(value)) {
-		return value
-			.map((part) => {
-				if (typeof part !== "object" || part === null) return "";
-				const { text, reasoning } = part as { text?: unknown; reasoning?: unknown };
-				if (typeof reasoning === "string") return reasoning;
-				return typeof text === "string" ? text : "";
-			})
-			.filter(Boolean)
-			.join(" ");
-	}
-	return "";
+	return partsText(message.reasoning_content ?? message.reasoning, (part) =>
+		typeof part.reasoning === "string" ? part.reasoning : typeof part.text === "string" ? part.text : "",
+	);
 }
 
 /**
@@ -267,7 +259,7 @@ export async function postChatCompletion(
 		body: JSON.stringify(body),
 	});
 	if (!response.ok) {
-		const detail = clipText((await response.text().catch(() => "")).trim(), 200);
+		const detail = clipText((await response.text().catch(() => "")).trim());
 		throw new Error(`HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
 	}
 	const payload = await response.json();

@@ -1,28 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
-import type { Model as PiModel, TranscriptContext } from "@earendil-works/pi-ai";
 import { createProgressStreamSimple } from "../src/stream";
 import { WorkingMessageDisplay } from "../src/progress";
-
-function makeModel(): PiModel<"openai-completions"> {
-	return {
-		id: "test-model",
-		name: "Test Model",
-		api: "openai-completions",
-		provider: "test",
-		baseUrl: "http://localhost:8080/v1",
-		reasoning: false,
-		input: ["text"] as const,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow: 4096,
-		maxTokens: 1024,
-	} as unknown as PiModel<"openai-completions">;
-}
-
-function makeContext(): TranscriptContext {
-	return {
-		messages: [{ role: "user", content: "hi" }],
-	} as unknown as TranscriptContext;
-}
+import { makeContext, makeModel } from "./helpers";
 
 // Parsed provider chunks replayed to onProviderStreamEvent, set per test.
 // The mock mirrors pi-ai: the callback fires once per chunk with (chunk,

@@ -50,12 +50,6 @@ export class PrefillProgressTracker {
 		this.onUpdate = onUpdate;
 	}
 
-	/** Reset state for a new request attempt (e.g. after a retry). */
-	reset(): void {
-		this.current = null;
-		this.hasReceivedPrefill = false;
-	}
-
 	/** Feed a parsed `prompt_progress` object from the chunk event. */
 	feed(progress: PromptProgress): void {
 		this.observe(progress);
@@ -79,9 +73,8 @@ export class PrefillProgressTracker {
 	}
 
 	private render(): string | null {
-		if (!this.hasReceivedPrefill) return null;
-		const p = this.current;
-		if (!p) return null;
+		// `observe()` sets both fields before calling, so they are present here.
+		const p = this.current as PromptProgress;
 		// Prefill complete: restore the default message.
 		if (p.total && p.processed === p.total) return null;
 		if (!p.total || p.processed === undefined) return "Prefilling...";
@@ -131,14 +124,6 @@ export class WorkingProgressTracker {
 	constructor(onUpdate: (message: string | null) => void, now: () => number = Date.now) {
 		this.onUpdate = onUpdate;
 		this.now = now;
-	}
-
-	/** Reset state for a new request attempt (e.g. after a retry). */
-	reset(): void {
-		this.thinkingChars = 0;
-		this.thinkingStartedAt = null;
-		this.answerStarted = false;
-		this.toolCallActive = false;
 	}
 
 	/** Feed a parsed `delta` object from the chunk event (choices[0].delta). */
@@ -191,7 +176,6 @@ export class WorkingProgressTracker {
 	}
 
 	private render(): string {
-		if (this.toolCallActive) return "Working...";
 		const est = Math.round(this.thinkingChars / WorkingProgressTracker.CHARS_PER_TOKEN);
 		const elapsedSec = this.thinkingStartedAt !== null ? (this.now() - this.thinkingStartedAt) / 1000 : 0;
 		return `Working... ~${formatTokenCount(est)} tok · ${formatDuration(elapsedSec)}`;

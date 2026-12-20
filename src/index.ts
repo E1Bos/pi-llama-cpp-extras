@@ -192,23 +192,20 @@ export function createEntry(deps: EntryDeps = {}) {
 		// Compaction is the case that costs the most, because it is the one that happens
 		// inside a long session: the captured body is the pre-compaction transcript, and
 		// replaying it evicts exactly the post-compaction prefix the session now runs on.
-		pi.on("session_start", () => {
+		const clearConversation = () => {
 			conversation = undefined;
-		});
-		pi.on("session_tree", () => {
-			conversation = undefined;
-		});
-		pi.on("session_compact", () => {
-			conversation = undefined;
-		});
-		pi.on("model_select", () => {
-			conversation = undefined;
-		});
+		};
+		pi.on("session_start", clearConversation);
+		pi.on("session_tree", clearConversation);
+		pi.on("session_compact", clearConversation);
+		pi.on("model_select", clearConversation);
 
 		// Attach on events that carry the UI context, so the working message
 		// line is live for the whole turn.
-		pi.on("before_agent_start", (_event, ctx) => display.attach(ctx));
-		pi.on("turn_start", (_event, ctx) => display.attach(ctx));
+		const attachDisplay = (_event: unknown, ctx: Parameters<typeof display.attach>[0]) =>
+			display.attach(ctx);
+		pi.on("before_agent_start", attachDisplay);
+		pi.on("turn_start", attachDisplay);
 
 		// Auto-title shares the resolved providerIds, so a session on a foreign
 		// provider is never touched. Reading and writing the toggle is its own

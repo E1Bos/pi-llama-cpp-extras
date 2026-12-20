@@ -114,26 +114,30 @@ export function resolveLlamaServers(sources: DiscoverySources = {}): ResolvedLla
 		.filter((s, i, all) => all.findIndex((o) => o.providerId === s.providerId) === i);
 }
 
+/** A source that produced no usable URL falls through to the next one. */
+function nonEmpty(urls: string[]): string[] | null {
+	return urls.length > 0 ? urls : null;
+}
+
 function resolveEnvUrls(env: Record<string, string | undefined>): string[] | null {
 	const raw = env.LLAMA_SERVER_URL;
 	if (!raw) return null;
-	const urls = splitLlamaServerUrls(raw);
-	return urls.length > 0 ? urls : null;
+	return nonEmpty(splitLlamaServerUrls(raw));
 }
 
 function resolveServerUrls(serverConfigs: LlamaServerConfig[]): string[] | null {
 	if (serverConfigs.length === 0) return null;
-	const urls = serverConfigs.flatMap((s) =>
-		typeof s.url === "string" ? splitLlamaServerUrls(s.url) : [],
+	return nonEmpty(
+		serverConfigs.flatMap((s) =>
+			typeof s.url === "string" ? splitLlamaServerUrls(s.url) : [],
+		),
 	);
-	return urls.length > 0 ? urls : null;
 }
 
 function resolveLegacyUrls(merged: Record<string, unknown>): string[] | null {
 	const raw = merged.llamaServerUrl;
 	if (typeof raw !== "string" || raw.length === 0) return null;
-	const urls = splitLlamaServerUrls(raw);
-	return urls.length > 0 ? urls : null;
+	return nonEmpty(splitLlamaServerUrls(raw));
 }
 
 function extractServerConfigs(merged: Record<string, unknown>): LlamaServerConfig[] {

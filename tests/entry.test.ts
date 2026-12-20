@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readAutoTitle, settingsPath } from "../src/title-settings";
-import type { TitleReply } from "../src/title";
+import { appendHandler, flush, labelled, makeContext, makeModel } from "./helpers";
 import type {
 	AssistantMessageEventStream,
 	TranscriptContext,
@@ -41,9 +41,7 @@ function makeFakePi() {
 		registerProvider: (id: string, config: Record<string, unknown>) => {
 			registrations.push({ id, config });
 		},
-		on: (event: string, handler: EventHandler) => {
-			handlers.set(event, [...(handlers.get(event) ?? []), handler]);
-		},
+		on: (event: string, handler: EventHandler) => appendHandler(handlers, event, handler),
 		registerCommand: (name: string, options: { description?: string; handler: (args: string, ctx: unknown) => Promise<void> }) => {
 			commands.set(name, options);
 		},
@@ -76,9 +74,6 @@ function makeFakePi() {
 		},
 	};
 }
-
-/** A generator result that says the model answered with `title`. */
-const titled = (title: string): TitleReply => ({ title, problem: undefined });
 
 /** A captured agent request body, the shape `before_provider_request` carries. */
 function capturedBody(content: string) {
@@ -126,27 +121,6 @@ function chunk(
 	return `data: ${JSON.stringify(body)}\n\n`;
 }
 
-function makeModel(): Model<"openai-completions"> {
-	return {
-		id: "test-model",
-		name: "Test Model",
-		api: "openai-completions",
-		provider: "test",
-		baseUrl: "http://localhost:8080/v1",
-		reasoning: false,
-		input: ["text"],
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow: 4096,
-		maxTokens: 1024,
-	} as unknown as Model<"openai-completions">;
-}
-
-function makeContext(): TranscriptContext {
-	return {
-		messages: [{ role: "user", content: "hi" }],
-	} as unknown as TranscriptContext;
-}
-
 /**
  * A context the auto-title entry accepts: a host that reports a UI (Pi does that
  * for the TUI and for RPC hosts such as pi web), an idle agent, and a model on a
@@ -163,11 +137,6 @@ function autoTitleCtx(provider: string): FakeCtx {
 		},
 		ui: { notify: () => {} },
 	};
-}
-
-/** Let the entry's promise chain run to a settled state. */
-async function flush(): Promise<void> {
-	for (let i = 0; i < 8; i++) await Promise.resolve();
 }
 
 // --- tests -------------------------------------------------------------------
@@ -356,7 +325,7 @@ describe("extension entry", () => {
 					provider: request.model.provider,
 					conversation: request.conversation.chat_template_kwargs,
 				});
-				return titled("Rename sessions");
+				return labelled("Rename sessions");
 			},
 		})(pi);
 
@@ -387,7 +356,7 @@ describe("extension entry", () => {
 			isEnabled: () => true,
 			generate: async (request) => {
 				requested.push(request.model.provider);
-				return titled("Should not happen");
+				return labelled("Should not happen");
 			},
 		})(pi);
 
@@ -415,7 +384,7 @@ describe("extension entry", () => {
 			isEnabled: () => true,
 			generate: async (request) => {
 				requested.push(request.model.provider);
-				return titled("Should not happen");
+				return labelled("Should not happen");
 			},
 		})(pi);
 
@@ -443,7 +412,7 @@ describe("extension entry", () => {
 			},
 			generate: async (request) => {
 				requested.push(request.model.provider);
-				return titled("Rename sessions");
+				return labelled("Rename sessions");
 			},
 		})(pi);
 
@@ -473,7 +442,7 @@ describe("extension entry", () => {
 			isEnabled: () => true,
 			generate: async (request) => {
 				seen.push(request.conversation);
-				return titled("Rename sessions");
+				return labelled("Rename sessions");
 			},
 		})(pi);
 
@@ -544,7 +513,7 @@ describe("extension entry", () => {
 				isEnabled: () => true,
 				generate: async (request) => {
 					seen.push(request.conversation);
-					return titled("Rename sessions");
+					return labelled("Rename sessions");
 				},
 			})(pi);
 

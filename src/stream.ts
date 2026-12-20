@@ -41,15 +41,12 @@ export function createProgressStreamSimple(
 		const working = new WorkingProgressTracker((message) => display.set(message));
 		display.start();
 
-		let prefillDone = false;
 		let gateActive = false; // gate: start feeding generator tracker only after prefill finishes
 
 		// Flip the thinking gate when prefill completes (null signal).
+		// Setting it again is harmless, so no separate "done" flag is needed.
 		const onPrefillUpdate = (message: string | null) => {
-			if (!prefillDone && message === null) {
-				prefillDone = true;
-				gateActive = true;
-			}
+			if (message === null) gateActive = true;
 			display.set(message);
 		};
 
