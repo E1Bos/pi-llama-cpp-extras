@@ -291,7 +291,7 @@ function endpointFor(base: string, auth: { apiKey?: string; headers?: Record<str
 	for (const [name, value] of Object.entries(auth.headers ?? {})) if (value !== null) headers[name] = value;
 	if (auth.apiKey && !headers.authorization) headers.authorization = `Bearer ${auth.apiKey}`;
 	const root = base.replace(/\/+$/, "");
-	const url = /\/v1$/.test(root) ? `${root}/chat/completions` : `${root}/v1/chat/completions`;
+	const url = root.endsWith("/v1") ? `${root}/chat/completions` : `${root}/v1/chat/completions`;
 	return { url, headers };
 }
 
@@ -470,11 +470,14 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 				// Our own deadline is not necessarily the binding one: the request goes
 				// through Pi's global fetch and dispatcher, whose idle timeout can end it
 				// first and arrive here as a transport error instead.
-				const reason = timedOut
-					? `the title request timed out after ${Math.round(TITLE_TIMEOUT_MS / 1000)}s (a shorter HTTP idle timeout in pi's settings ends it sooner)`
-					: error instanceof Error
-						? error.message
-						: String(error);
+				let reason: string;
+				if (timedOut) {
+					reason = `the title request timed out after ${Math.round(TITLE_TIMEOUT_MS / 1000)}s (a shorter HTTP idle timeout in pi's settings ends it sooner)`;
+				} else if (error instanceof Error) {
+					reason = error.message;
+				} else {
+					reason = String(error);
+				}
 				if (isContextOverflowError(reason)) {
 					// The session, not the server, is the problem: the replay carries the
 					// whole conversation plus a capped output budget, and pi's advertised

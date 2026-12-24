@@ -57,7 +57,8 @@ describe("isChatBody", () => {
 describe("snapshotRequestBody", () => {
 	it("copies the messages array so a growing transcript cannot reach the snapshot", () => {
 		const payload = { ...CONVERSATION, messages: [...CONVERSATION.messages] };
-		const snapshot = snapshotRequestBody(payload)!;
+		const snapshot = snapshotRequestBody(payload);
+		if (!snapshot) throw new Error("Expected a request snapshot");
 
 		(payload.messages as unknown[]).push({ role: "user", content: "a later turn" });
 
@@ -147,8 +148,8 @@ describe("buildReplayBody", () => {
 		const messages = (body: ReturnType<typeof replay>) => body.messages as Array<{ content: string }>;
 
 		expect(messages(second).slice(0, -1)).toEqual(messages(first).slice(0, -1));
-		expect(messages(second).at(-1)!.content).toBe(TITLE_INSTRUCTION_RETRY);
-		expect(messages(second).at(-1)!.content).not.toBe(TITLE_INSTRUCTION);
+		expect(messages(second).at(-1)?.content).toBe(TITLE_INSTRUCTION_RETRY);
+		expect(messages(second).at(-1)?.content).not.toBe(TITLE_INSTRUCTION);
 		expect({ ...second, messages: undefined }).toEqual({ ...first, messages: undefined });
 	});
 
@@ -233,7 +234,7 @@ describe("postChatCompletion", () => {
 	const endpoint = { url: "http://127.0.0.1:9931/v1/chat/completions", headers: { authorization: "Bearer x" } };
 
 	it("posts the body with the endpoint headers and returns the reply shape", async () => {
-		const fetchMock = vi.fn(async (_url: unknown, init: RequestInit) => {
+		const fetchMock = vi.fn(async (_url: unknown, _init: RequestInit) => {
 			return new Response(
 				JSON.stringify({
 					choices: [{ message: { content: "Code review branch" }, finish_reason: "stop" }],

@@ -124,7 +124,10 @@ export const TITLE_MAX_LAUNCHES = 3;
 export const TITLE_MAX_STARTS = 6;
 
 /** Control characters that survive in transcripts, minus tab and newline. */
+/* eslint-disable no-control-regex */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: Intentional control-character removal.
 const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+/* eslint-enable no-control-regex */
 
 /**
  * Quote, markdown and list-marker decoration a model wraps a title in, at
@@ -133,7 +136,7 @@ const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202
 const DECORATION = /^[\s"'`*_#<>~-]+|[\s"'`*_#<>~-]+$/g;
 
 /** A reply that leads with the label of the thing we asked for: `Title: X`. */
-const LEADING_LABEL = /^(?:title|session(?:\s+name)?|name|summary|subject)\s*[:\-]\s*/i;
+const LEADING_LABEL = /^(?:title|session(?:\s+name)?|name|summary|subject)\s*[:-]\s*/i;
 
 /** A whole-reply markdown fence, whose content is the title the model meant. */
 const FENCE = /^\s*```[^\n]*\n?([\s\S]*?)(?:```|\s*$)/;

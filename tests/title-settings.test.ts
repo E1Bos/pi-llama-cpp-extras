@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -19,7 +19,12 @@ function tempFile(name = "settings.json"): string {
 }
 
 afterEach(() => {
-	while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+	while (dirs.length) {
+		const dir = dirs.pop();
+		if (dir !== undefined) {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
 });
 
 describe("settingsPath", () => {

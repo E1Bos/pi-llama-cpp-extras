@@ -1,8 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-	PrefillProgressTracker,
-	WorkingProgressTracker,
-} from "../src/progress";
+import { PrefillProgressTracker } from "../src/progress";
 
 const FILL = "█";
 const EMPTY = "░";
@@ -28,6 +25,7 @@ describe("PrefillProgressTracker", () => {
 		const onUpdate = vi.fn();
 		const tracker = new PrefillProgressTracker(onUpdate);
 		// No feed calls — no prompt_progress to observe.
+		expect(tracker.hasReceivedProgress()).toBe(false);
 		expect(onUpdate).not.toHaveBeenCalled();
 	});
 
