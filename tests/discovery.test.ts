@@ -96,6 +96,20 @@ describe("resolveLlamaServers", () => {
 		]);
 	});
 
+	it("matches server ids after normalizing configured urls", () => {
+		const sources: DiscoverySources = {
+			...EMPTY,
+			global: {
+				llamaSettings: {
+					servers: [{ url: "  http://a:8080/  ", id: "a" }],
+				},
+			},
+		};
+		expect(resolveLlamaServers(sources)).toEqual([
+			{ url: "http://a:8080", providerId: "a" },
+		]);
+	});
+
 	it("prefers the env variable over all settings sources", () => {
 		const sources: DiscoverySources = {
 			...EMPTY,

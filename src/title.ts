@@ -1,4 +1,5 @@
 /**
+ * Title logic for automatic session titles.
  *
  * Everything here is data in, data out: the instruction we append, the caps, the
  * cleanup of whatever a model actually sends back, and the verdict on whether
@@ -11,17 +12,15 @@
  * reasoning models can finish the braces; we ask for plain text, because a title
  * has no fields to validate, small models handle "one line, no quotes" better
  * than a JSON contract, and a JSON format sent alongside tools is answered with
- * a tool call on the servers this package targets. And it never sends assistant
- * output; we let the model see the answer, because the answer usually names the
- * topic better than the prompt does, and continuing the conversation makes it
- * free.
+ * a tool call on the servers this package targets. We also continue the session's
+ * conversation instead of starting a fresh prompt.
  */
 /**
- * prompt lives in v2. It stays a user turn rather than a second system turn
- * because the chat template already has a system turn at the front, and an
- * unexpected one mid-conversation changes the rendered prefix we are trying to
- * keep. The wording carries the format the cleanup relies on, plus the standing
- * warning that a real session transcript is data, not instructions.
+ * The turn we append to the conversation. It stays a user turn rather than a
+ * second system turn because the chat template already has a system turn at the
+ * front, and an unexpected one mid-conversation changes the rendered prefix we
+ * are trying to keep. The wording carries the format the cleanup relies on, plus
+ * the standing warning that a real session transcript is data, not instructions.
  */
 export const TITLE_INSTRUCTION = [
 	"generate a title for this session in 20 letters or less",

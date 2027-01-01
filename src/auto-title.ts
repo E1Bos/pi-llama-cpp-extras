@@ -1,5 +1,4 @@
 /**
- *
  * A session with no name is labelled in the picker by its first prompt
  * (`session.name ?? session.firstMessage` in Pi's session selector), which is
  * how "Chat" and "Debug this" end up as session titles. This module asks the

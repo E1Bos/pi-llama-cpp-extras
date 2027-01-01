@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { PrefillProgressTracker } from "../src/progress";
+import { PrefillProgressTracker, WorkingProgressTracker } from "../src/progress";
 
 const FILL = "█";
 const EMPTY = "░";
@@ -77,5 +77,42 @@ describe("PrefillProgressTracker", () => {
 		feed(tracker, progress(1000, 500, 1000));
 		tracker.finish();
 		expect(messages.at(-1)).toBeNull();
+	});
+});
+
+describe("WorkingProgressTracker", () => {
+	it("accumulates reasoning and clears the counter when the answer starts", () => {
+		const messages: (string | null)[] = [];
+		let now = 1_000;
+		const tracker = new WorkingProgressTracker((m) => messages.push(m), () => now);
+
+		tracker.feed({ reasoning_content: "abcd", reasoning: "ignored" });
+		now = 3_000;
+		tracker.feed({ reasoning: "efgh" });
+		tracker.feed({ content: "answer" });
+		now = 5_000;
+		tracker.feed({ reasoning_content: "ignored" });
+
+		expect(messages).toEqual([
+			"Working... ~1 tok · 0s",
+			"Working... ~2 tok · 2s",
+			null,
+		]);
+	});
+
+	it("keeps tool calls in the generic working state", () => {
+		const messages: (string | null)[] = [];
+		const tracker = new WorkingProgressTracker((m) => messages.push(m), () => 0);
+
+		tracker.feed({ reasoning_content: "thinking" });
+		tracker.feed({ tool_calls: [{ id: "call-1" }] });
+		tracker.feed({ reasoning_content: "ignored" });
+		tracker.finish();
+
+		expect(messages).toEqual([
+			"Working... ~2 tok · 0s",
+			"Working...",
+			null,
+		]);
 	});
 });

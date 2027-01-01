@@ -1,5 +1,5 @@
 /**
- * Progress tracking for the keyed progress display.
+ * Progress tracking for the working-message display.
  *
  * Lifted from the pi-llama-cpp fork (commits 67f09e4 and cd6956e), mirroring
  * pi-llama-cpp-stats' progress messages: a prefill phase with a 20-character bar,

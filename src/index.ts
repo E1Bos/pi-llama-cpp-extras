@@ -66,7 +66,7 @@ import { createProgressStreamSimple } from "./stream";
  * re-prefills the session (measured on basalt/Gemma 4: reuse collapsing to
  * the system prompt, per user turn). The same gate flips between the agent's
  * body and a replay that appends one user turn, which is the auto-title
- * re-prefill in `.scratch/auto-title-reprefill/diagnosis.md`.
+ * re-prefill when automatic titling replays the session.
  *
  * The variable's name differs per server family, and unknown template kwargs
  * are ignored on both, so we send both: basalt reads `preserve_reasoning`
@@ -132,7 +132,7 @@ export function createEntry(deps: EntryDeps = {}) {
 		// message reflects whichever request is active).
 		const display = new WorkingMessageDisplay();
 
-		// Overlay the teed streamSimple on pi-llama-cpp's base provider config,
+		// Overlay the progress streamSimple on pi-llama-cpp's base provider config,
 		// one provider per configured server, under the same providerId
 		// pi-llama-cpp uses (`id` override or `llama-server=<url>`).
 		for (const { providerId } of servers) {
@@ -164,9 +164,8 @@ export function createEntry(deps: EntryDeps = {}) {
 				// Snapshot the *edited* body, not the pre-edit one. The replay
 				// has to render exactly as the server saw the agent's request, and
 				// our edit reaches the chat template, so it belongs in the capture.
-				// (A pre-edit snapshot replayed a prompt the server had never
-				// evaluated, which is what cost Gemma 4 sessions their cache; see
-				// `.scratch/auto-title-reprefill/diagnosis.md`.)
+				// A pre-edit snapshot replayed a prompt the server had never
+				// evaluated, which is what cost Gemma 4 sessions their cache.
 				const payload = withPreserveReasoning({
 					...(event.payload as Record<string, unknown>),
 					return_progress: true,

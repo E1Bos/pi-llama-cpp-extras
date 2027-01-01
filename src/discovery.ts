@@ -72,10 +72,14 @@ interface LlamaServerConfig {
  * builds its providerIds (and its `id` lookups) from the processed URLs, so
  * this package must process identically for the providerIds to line up.
  */
+function normalizeLlamaServerUrl(raw: string): string {
+	return raw.trim().replace(/\/+$/, "");
+}
+
 export function splitLlamaServerUrls(raw: string): string[] {
 	return raw
 		.split(";")
-		.map((url) => url.trim().replace(/\/+$/, ""))
+		.map(normalizeLlamaServerUrl)
 		.filter((url) => url.length > 0 && isServerUrl(url));
 }
 
@@ -105,7 +109,9 @@ export function resolveLlamaServers(sources: DiscoverySources = {}): ResolvedLla
 		.map((url) => {
 			// pi-llama-cpp applies `id` from the merged `llamaSettings.servers`
 			// entry whose processed URL matches, whatever the URL's source.
-			const config = serverConfigs.find((s) => s.url === url);
+			const config = serverConfigs.find(
+				(s) => typeof s.url === "string" && normalizeLlamaServerUrl(s.url) === url,
+			);
 			return {
 				url,
 				providerId: typeof config?.id === "string" ? config.id : `${PROVIDER_PREFIX}=${url}`,
