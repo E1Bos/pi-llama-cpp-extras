@@ -1,6 +1,6 @@
 {
   "name": "pi-llama-cpp-extras",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Optional extras for pi-llama-cpp: live request progress on the working line, and automatic session titles",
   "keywords": [
     "pi",
