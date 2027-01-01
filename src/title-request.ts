@@ -40,7 +40,7 @@ import {
 	TITLE_MAX_TOKENS,
 	TITLE_THINKING_BUDGET_TOKENS,
 	type ModelReplyShape,
-} from "./title";
+} from "./title.js";
 
 /**
  * A provider request body, as pi passes it to `before_provider_request`. The
@@ -116,9 +116,12 @@ export function buildReplayBody(
 	modelId: string,
 	attempt: 1 | 2 = 1,
 ): ChatBody {
+	// Streaming-only field, meaningless once the reply is awaited in one piece.
+	const { stream_options: _streamOptions, ...conversationWithoutStreamOptions } = conversation;
+
 	// A new array; the message objects it shares are never mutated.
 	const body: ChatBody = {
-		...conversation,
+		...conversationWithoutStreamOptions,
 		model: modelId,
 		messages: [
 			...conversation.messages,
@@ -152,8 +155,6 @@ export function buildReplayBody(
 	// needs nothing from us here. A stop the agent request itself carried stays in the
 	// replay through the spread above, because that request already had to live with it.
 
-	// Streaming-only field, meaningless once the reply is awaited in one piece.
-	delete body.stream_options;
 	return body;
 }
 
@@ -210,9 +211,15 @@ function replyText(message: { content?: unknown }): string {
 
 /** Reasoning text, under whichever name the server carried it. */
 function reasoningText(message: { reasoning_content?: unknown; reasoning?: unknown }): string {
-	return partsText(message.reasoning_content ?? message.reasoning, (part) =>
-		typeof part.reasoning === "string" ? part.reasoning : typeof part.text === "string" ? part.text : "",
-	);
+	return partsText(message.reasoning_content ?? message.reasoning, (part) => {
+		if (typeof part.reasoning === "string") {
+			return part.reasoning;
+		}
+		if (typeof part.text === "string") {
+			return part.text;
+		}
+		return "";
+	});
 }
 
 /**
@@ -252,7 +259,16 @@ export async function postChatCompletion(
 	body: Record<string, unknown>,
 	signal: AbortSignal,
 ): Promise<ModelReplyShape> {
-	const response = await fetch(endpoint.url, {
+	let url: URL;
+	try {
+		url = new URL(endpoint.url);
+	} catch {
+		throw new Error("Invalid title endpoint URL");
+	}
+	if (url.protocol !== "http:" && url.protocol !== "https:") {
+		throw new Error(`Unsupported title endpoint protocol: ${url.protocol}`);
+	}
+	const response = await fetch(url, {
 		method: "POST",
 		signal,
 		headers: { "content-type": "application/json", ...endpoint.headers },

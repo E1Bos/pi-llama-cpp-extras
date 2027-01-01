@@ -10,7 +10,7 @@ import {
 	PrefillProgressTracker,
 	WorkingProgressTracker,
 	WorkingMessageDisplay,
-} from "./progress";
+} from "./progress.js";
 
 /**
  * Build a `streamSimple` handler that drives pi's working message line

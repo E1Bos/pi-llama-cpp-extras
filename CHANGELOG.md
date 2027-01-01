@@ -1,17 +1,33 @@
 # Changelog
 
+## [1.2.1] - 2027-01-01
+
+### Fixed
+
+- Normalized configured server URLs before matching custom provider IDs, including trailing slashes and surrounding whitespace.
+- Applied lint fixes and cleaned up stale source documentation.
+
+### Changed
+
+- Removed duplicated progress and request-handling code and dead code.
+- Updated Pi development dependencies to 1.11.0, TypeScript to 7.1.2, Vitest to 5.1.2, and @types/node to 26.6.12.
+
+### Tests
+
+- Added regression coverage for normalized server URLs and working progress tracking.
+
 ## [1.2.0] - 2026-11-28
 
 ### Added
 
-- **Automatic session titles**: The model running via `llama.cpp` names the session after the first turn.
+- Automatic session titles: The model running via `llama.cpp` names the session after the first turn.
   - Title requests preserve the server's conversation cache, and manually named sessions are protected from automatic renaming.
   - Use `/auto-title` to toggle (off by default), `/auto-title now` to manually trigger a rename, or `on`/`off`/`status` to manage settings.
-- **Refactored progress and thinking counter**: The implementation now uses `onProviderStreamEvent` to ensure `pi` and other extensions receive every chunk.
+- Refactored progress and thinking counter: The implementation now uses `onProviderStreamEvent` to ensure `pi` and other extensions receive every chunk.
 
 ### Fixed
 
-- **Progress and Thinking Counter**
+- Progress and Thinking Counter
   - Improvements to the thinking counter:
     - No longer swallowed when a request ends in a tool call.
     - Handles servers that do not emit `prompt_progress`.

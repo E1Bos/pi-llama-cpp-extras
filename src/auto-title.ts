@@ -62,14 +62,14 @@ import type {
 	ExtensionCommandContext,
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { readAutoTitle, settingsPath, writeAutoTitle } from "./title-settings";
+import { readAutoTitle, settingsPath, writeAutoTitle } from "./title-settings.js";
 import {
 	buildReplayBody,
 	isContextOverflowError,
 	postChatCompletion,
 	type ChatBody,
 	type TitleEndpoint,
-} from "./title-request";
+} from "./title-request.js";
 import {
 	classifyTitle,
 	clipText,
@@ -78,7 +78,7 @@ import {
 	TITLE_TIMEOUT_MS,
 	type TitleProblem,
 	type TitleReply,
-} from "./title";
+} from "./title.js";
 
 export interface TitleRequest {
 	model: Model<Api>;
@@ -374,16 +374,17 @@ export function createAutoTitleEntry(deps: AutoTitleDeps) {
 			report: (ctx, _kind, reason) => notify(ctx, clipText(reason), "error"),
 			// Read as a rename, not a status: the old label comes first, so one the user
 			// liked can be retyped from the notice.
-			announce: (ctx, outcome, previousName, title) =>
-				outcome === "unchanged"
-					? notify(ctx, `still ${quoted(title)}. Nothing written.`, "info")
-					: notify(
-							ctx,
-							previousName
-								? `renamed ${quoted(previousName)} → ${quoted(title)}`
-								: `named the session ${quoted(title)}`,
-							"info",
-						),
+			announce: (ctx, outcome, previousName, title) => {
+				if (outcome === "unchanged") {
+					notify(ctx, `still ${quoted(title)}. Nothing written.`, "info");
+					return;
+				}
+				if (previousName) {
+					notify(ctx, `renamed ${quoted(previousName)} → ${quoted(title)}`, "info");
+					return;
+				}
+				notify(ctx, `named the session ${quoted(title)}`, "info");
+			},
 			announceCancel: (ctx) =>
 				notify(ctx, "your title request was cancelled by a new turn.", "info"),
 		});

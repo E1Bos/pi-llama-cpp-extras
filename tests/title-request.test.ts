@@ -265,6 +265,16 @@ describe("postChatCompletion", () => {
 			postChatCompletion(endpoint, { model: "qwen3" }, new AbortController().signal),
 		).rejects.toThrow("HTTP 400: context length exceeded");
 	});
+
+	it("rejects non-HTTP endpoint protocols before fetching", async () => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal("fetch", fetchMock);
+
+		await expect(
+			postChatCompletion({ ...endpoint, url: "file:///tmp/title" }, {}, new AbortController().signal),
+		).rejects.toThrow("Unsupported title endpoint protocol");
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
 });
 
 describe("isContextOverflowError", () => {

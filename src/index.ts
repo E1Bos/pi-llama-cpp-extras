@@ -48,11 +48,11 @@
  */
 import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createAutoTitleEntry, type AutoTitleDeps } from "./auto-title";
-import { snapshotRequestBody, type ChatBody } from "./title-request";
-import { resolveLlamaServers } from "./discovery";
-import { WorkingMessageDisplay } from "./progress";
-import { createProgressStreamSimple } from "./stream";
+import { createAutoTitleEntry, type AutoTitleDeps } from "./auto-title.js";
+import { snapshotRequestBody, type ChatBody } from "./title-request.js";
+import { resolveLlamaServers } from "./discovery.js";
+import { WorkingMessageDisplay } from "./progress.js";
+import { createProgressStreamSimple } from "./stream.js";
 
 /**
  * Keep earlier turns' thinking in the prompt across requests.
